@@ -398,8 +398,6 @@ dependencies = [
 [[package]]
 name = "hayro-interpret"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "166477622df4b770a0fc5889a9e4b48c7ff8595d6ec019bf71b4297b97b55fb6"
 dependencies = [
  "bitflags",
  "hayro-cmap",
@@ -829,7 +827,7 @@ dependencies = [
 
 [[package]]
 name = "peekel-core"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "base64",
  "flate2",
@@ -848,7 +846,7 @@ dependencies = [
 
 [[package]]
 name = "peekel-djvu"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "fax",
  "zune-core 0.5.3",
@@ -857,7 +855,7 @@ dependencies = [
 
 [[package]]
 name = "peekel-far"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "image",
  "peekel-core",
@@ -867,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "peekel-term"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "libc",
  "windows-sys",

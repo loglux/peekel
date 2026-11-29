@@ -83,6 +83,10 @@ mod tiling;
 /// Peekel's tests.
 #[doc(hidden)]
 pub use shrink::rgb as shrink_rgb;
+/// PEEKEL: a picture of one byte a pixel (grey, or an alpha) shrunk as [`shrink_rgb`] shrinks an RGB one; public for Peekel's
+/// tests.
+#[doc(hidden)]
+pub use shrink::luma as shrink_luma;
 
 type OutlineCache = FxHashMap<(u128, u32), Option<Rc<BezPath>>>;
 

@@ -45,20 +45,47 @@ struct Book {
 
 static BOOK: Mutex<Option<Book>> = Mutex::new(None);
 
-/// Whether a page drawn at half its size or less has its background made as DjVuLibre makes it (`page::Shrink::AsDjvulibre`:
-/// faster, less memory, the halftone of a printed picture may show as grain) instead of the mean of the whole one (`Mean`, the
+/// How a page drawn at half its size or less has its background made: as DjVuLibre makes it (`page::Shrink::AsDjvulibre`:
+/// faster, less memory, the halftone of a printed picture may show as grain) or the mean of the whole one (`Mean`, the
 /// default). The author, 24 November 2026: both ways kept, to be switched. Measured on a book of scans at 600 dpi:
 /// docs/internal/djvu.md, "A smaller page as DjVuLibre makes it".
-static SHRINK_AS_DJVULIBRE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Since 28 November 2026 also `Auto`, chosen for each page by how its background is stored ([`Background`]).
+static BACKGROUND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(Background::Mean as u8);
 
-/// Sets how the background of a page drawn small is made (`SHRINK_AS_DJVULIBRE`); the next page drawn is made so.
-pub fn set_shrink_as_djvulibre(on: bool) {
-    SHRINK_AS_DJVULIBRE.store(on, std::sync::atomic::Ordering::Relaxed);
+/// How the background of a page drawn small is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Background {
+    /// The mean of the whole background (`page::Shrink::Mean`).
+    Mean = 0,
+    /// As DjVuLibre makes it (`page::Shrink::AsDjvulibre`).
+    AsDjvulibre = 1,
+    /// For each page: as DjVuLibre makes it when the background is stored at the page's resolution or half of it, else the mean
+    /// (`page::Shrink::Auto`; docs/internal/djvu.md, "The background's way chosen by the page").
+    Auto = 2,
 }
 
-/// Whether the background of a page drawn small is made as DjVuLibre makes it.
+/// Sets how the background of a page drawn small is made; the next page drawn is made so.
+pub fn set_background(way: Background) {
+    BACKGROUND.store(way as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// How the background of a page drawn small is made.
+pub fn background() -> Background {
+    match BACKGROUND.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => Background::AsDjvulibre,
+        2 => Background::Auto,
+        _ => Background::Mean,
+    }
+}
+
+/// Sets the background of a page drawn small to be made as DjVuLibre makes it, or else by the mean (`set_background`).
+pub fn set_shrink_as_djvulibre(on: bool) {
+    set_background(if on { Background::AsDjvulibre } else { Background::Mean });
+}
+
+/// Whether the background of a page drawn small is made as DjVuLibre makes it (not `Auto`, not the mean).
 pub fn shrink_as_djvulibre() -> bool {
-    SHRINK_AS_DJVULIBRE.load(std::sync::atomic::Ordering::Relaxed)
+    background() == Background::AsDjvulibre
 }
 
 /// Whether a page drawn at half its size or less has its mask, with the colours of its shapes, put on as DjVuLibre puts it
@@ -87,7 +114,11 @@ fn small() -> page::Small {
         }
     };
     page::Small {
-        background: way(shrink_as_djvulibre()),
+        background: match background() {
+            Background::Mean => page::Shrink::Mean,
+            Background::AsDjvulibre => page::Shrink::AsDjvulibre,
+            Background::Auto => page::Shrink::Auto,
+        },
         mask: way(mask_as_djvulibre()),
     }
 }

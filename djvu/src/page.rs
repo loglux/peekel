@@ -84,6 +84,25 @@ pub enum Shrink {
     /// the cost; a smaller one is decoded whole (its first chunk may be a kilobyte that leaves out the page number). A rougher
     /// picture, for a look that needs only where the print is (the margins of a page), never for a page that is read.
     FirstChunk,
+    /// Chosen for each page by how its background is stored: `AsDjvulibre` when at the page's resolution or half of it (a scan with a
+    /// photo background, where decoding it is the cost: on a tablet 3.0 → 0.9 s a page, half the memory), `Mean` when smaller (a
+    /// third of the page in most books, where `Mean` mixes it up once: 0.60 → 0.40 s) or not a `BG44` (docs/internal/djvu.md,
+    /// "The background's way chosen by the page").
+    Auto,
+}
+
+impl Shrink {
+    /// The way for `page`: `Auto` resolved by its background, the others as they are.
+    fn for_page(self, page: &Page<'_, '_>) -> Shrink {
+        if self != Shrink::Auto {
+            return self;
+        }
+        let (width, height) = (usize::from(page.info.width), usize::from(page.info.height));
+        match layer_size(page, *b"BG44") {
+            Some((w, h)) if reduction_of(width, height, w, h) <= 2 => Shrink::AsDjvulibre,
+            _ => Shrink::Mean,
+        }
+    }
 }
 
 /// The smallest whole number by which a picture of `w` x `h` is made `rw` x `rh` (each side rounded up), or 16 when there is none
@@ -408,7 +427,8 @@ fn masked_as_djvulibre(
         Shrink::AsDjvulibre | Shrink::FirstChunk => {
             background_subsampled(page, width, height, red, chunks_of(page, background))?
         }
-        Shrink::Mean => layer(page, *b"BG44", *b"BGjp")?.map(|bg| Pixmap {
+        // (`Auto` is resolved by `reduced` before it comes here)
+        Shrink::Mean | Shrink::Auto => layer(page, *b"BG44", *b"BGjp")?.map(|bg| Pixmap {
             width: cw,
             height: ch,
             rgb: shrunk(&bg, cw, ch),
@@ -808,8 +828,8 @@ pub fn render_with(page: &Page<'_, '_>, dictionary: Option<&jb2::Dictionary>) ->
 /// The page made directly at the size it has when it is shrunk to fit the box `max_width` x `max_height` (the box as it is shown, the
 /// page turned as its `INFO` says; the same size as [`render_with`] and a shrinking to the box give, not a pixel more or less), when
 /// that is at most half the size of the page: for a picture that is looked at small (a card, a panel) that is much less work than the
-/// whole page and the shrinking of it. When the box is bigger than that, or the background is too small to be shrunk to the size
-/// (the background is not made big again here), the whole page is made as [`render_with`] does and the caller shrinks it.
+/// whole page and the shrinking of it; a background stored smaller than that size is mixed up to it. When the box is bigger than
+/// that, the whole page is made as [`render_with`] does and the caller shrinks it.
 ///
 /// # Errors
 /// As [`render`].
@@ -869,8 +889,8 @@ pub fn render_within_by(
 /// The page made exactly `out_w` x `out_h` pixels (the page as it is shown, turned as its `INFO` says), each side scaled on its own,
 /// for a caller that cuts a part of it and needs that part at a size to the pixel. Smaller than the page, it is made small directly as
 /// [`render_within_by`] makes it, the way `look` says: with our mask (`Shrink::Mean`) at any size, with DjVuLibre's at half the page or
-/// less along both sides; else (or when the background is too small for that) the whole page is made and each pixel is the mean of
-/// the pixels it covers. A size bigger than the page is the page's size.
+/// less along both sides; else (or, above half the page, when the background is smaller than the size) the whole page is made and
+/// each pixel is the mean of the pixels it covers. A size bigger than the page is the page's size.
 ///
 /// # Errors
 /// As [`render`].
@@ -895,7 +915,7 @@ pub fn render_exact(
     // to its print and drawn at 1/1.7 of it is made small too, not whole and shrunk (6 to 8 times the time on a tablet); DjVuLibre's
     // way counts the mask at a whole reduction, so it stays at half or less
     let smaller = match look.mask {
-        Shrink::Mean => (out_w, out_h) != (width, height),
+        Shrink::Mean | Shrink::Auto => (out_w, out_h) != (width, height),
         Shrink::AsDjvulibre | Shrink::FirstChunk => out_w * 2 <= width && out_h * 2 <= height,
     };
     if smaller
@@ -974,6 +994,10 @@ fn reduced(
     look: Small,
 ) -> Result<Option<Pixmap>, Error> {
     let (width, height) = (usize::from(page.info.width), usize::from(page.info.height));
+    let look = Small {
+        background: look.background.for_page(page),
+        mask: look.mask,
+    };
     if look.mask == Shrink::AsDjvulibre
         && let Some(small) = masked_as_djvulibre(page, dictionary, out_w, out_h, look.background)?
     {
@@ -984,7 +1008,12 @@ fn reduced(
     if page.chunks(*b"Smmr").next().is_some() {
         return Ok(None);
     }
-    if let Some((bg_w, bg_h)) = layer_size(page, *b"BG44")
+    // a background stored smaller than the size is mixed up to it at half the page or less, where that is quicker than the whole page
+    // in every look (on a tablet 0.9-1.0 s -> 0.35-0.66 s a page of a scan of 600 dpi); above a half the whole page is made, as
+    // DjVuLibre's way of mixing it up was slower there on a PC (docs/internal/djvu.md, "A background smaller than the size")
+    // (a pixel over the half for a side of an odd number of pixels rounded up is still a half)
+    if (out_w * 2 > width + 1 || out_h * 2 > height + 1)
+        && let Some((bg_w, bg_h)) = layer_size(page, *b"BG44")
         && (out_w > bg_w || out_h > bg_h)
     {
         return Ok(None);
@@ -992,9 +1021,13 @@ fn reduced(
     // the background (its own picture shrunk to the size) and the foreground picture are made on a thread while the shapes are
     let layers = || -> Result<(Option<Vec<u8>>, Option<Pixmap>), Error> {
         let rgb = match shrink {
-            Shrink::Mean => match layer(page, *b"BG44", *b"BGjp")? {
+            Shrink::Mean | Shrink::Auto => match layer(page, *b"BG44", *b"BGjp")? {
                 Some(bg) if out_w <= bg.width && out_h <= bg.height => Some(shrunk(&bg, out_w, out_h)),
-                Some(_) => None,
+                // a background stored smaller than the size (most often at a third of the page) mixed up to it, as DjVuLibre's
+                // scaler mixes one (the whole page would make it as big as the page by `fill_from` and shrink it again)
+                Some(bg) => reduction(&bg, width, height)
+                    .and_then(|red| scale::scaled(&bg, out_w, out_h, (out_w * red, width), (out_h * red, height)))
+                    .map(|made| made.rgb),
                 None => Some(vec![255u8; out_w * out_h * 3]),
             },
             Shrink::AsDjvulibre | Shrink::FirstChunk => Some(
@@ -1670,13 +1703,30 @@ mod tests {
     }
 
     #[test]
-    fn a_box_that_is_not_much_smaller_than_the_page_or_a_background_too_small_for_it_makes_the_whole_page() {
+    fn a_box_that_is_not_much_smaller_than_the_page_makes_the_whole_page_and_a_smaller_background_is_mixed_up_to_the_size()
+     {
         let bytes = ramp_page();
-        // 60 x 60 of 72: not at most half; 30 x 30 would need a background of 30 pixels and it has 24
-        for room in [(60, 60), (30, 30)] {
-            let page = within(&bytes, room.0, room.1).unwrap();
-            assert_eq!((page.width, page.height), (72, 72), "{room:?}");
-        }
+        // 60 x 60 of 72: not at most half, the whole page
+        let page = within(&bytes, 60, 60).unwrap();
+        assert_eq!((page.width, page.height), (72, 72));
+        // 30 x 30: at most half, and the background of 24 x 24 is mixed up to it, close to the whole page shrunk
+        let small = within(&bytes, 30, 30).unwrap();
+        assert_eq!((small.width, small.height), (30, 30));
+        let document = Document::parse(&bytes).unwrap();
+        let whole = render_with(&document.page(0).unwrap(), None).unwrap();
+        let expected = shrunk(&whole, 30, 30);
+        let off: Vec<u8> = small.rgb.iter().zip(&expected).map(|(a, b)| a.abs_diff(*b)).collect();
+        let mean = off.iter().map(|&d| f64::from(d)).sum::<f64>() / off.len() as f64;
+        // far off only where the picture is sharp: black spots at its bottom right corner (0 next to 255), a little sharper mixed up
+        // once than made three times bigger and shrunk again
+        let far: Vec<(usize, usize)> = off
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| **d > 12)
+            .map(|(i, _)| (i / 3 % 30, i / 90))
+            .collect();
+        assert!(mean < 2.0, "mean {mean}");
+        assert!(far.iter().all(|&(x, y)| x >= 26 && y >= 21), "{far:?}");
         // a box that has no area is not a reason to fail
         assert!(within(&bytes, 0, 0).is_ok());
     }
@@ -1707,6 +1757,37 @@ mod tests {
         .iter()
         .map(|c| (b"BG44", *c))
         .collect()
+    }
+
+    #[test]
+    fn auto_makes_a_background_at_half_the_page_or_more_as_djvulibre_does_and_a_smaller_one_by_the_mean() {
+        // the ramp's background is 24 x 24: half of a page of 48, a third of a page of 72
+        for (side, chosen) in [
+            (24u16, Shrink::AsDjvulibre),
+            (48, Shrink::AsDjvulibre),
+            (72, Shrink::Mean),
+        ] {
+            let bytes = file(side, side, &ramp_chunks());
+            let document = Document::parse(&bytes).unwrap();
+            let page = document.page(0).unwrap();
+            assert_eq!(Shrink::Auto.for_page(&page), chosen, "{side}");
+            let made = |background| {
+                let look = Small {
+                    background,
+                    mask: Shrink::Mean,
+                };
+                render_within_by(&page, None, 10, 10, look).unwrap()
+            };
+            assert_eq!(made(Shrink::Auto), made(chosen), "{side}");
+        }
+        // a page with no background: the mean, which is then only white
+        let bytes = file(170, 96, &[(b"Sjbz", &jb2::tests::LETTERS[..])]);
+        let document = Document::parse(&bytes).unwrap();
+        assert_eq!(Shrink::Auto.for_page(&document.page(0).unwrap()), Shrink::Mean);
+        // the other ways are kept as they are
+        for way in [Shrink::Mean, Shrink::AsDjvulibre, Shrink::FirstChunk] {
+            assert_eq!(way.for_page(&document.page(0).unwrap()), way);
+        }
     }
 
     #[test]

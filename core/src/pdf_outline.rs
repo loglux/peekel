@@ -43,12 +43,14 @@ pub fn contents(path: &Path) -> Result<Option<Vec<ContentsItem>>, DecodeError> {
     if std::fs::metadata(path).map_err(unreadable)?.len() > MAX_BYTES {
         return Err(DecodeError::FileTooLarge(MAX_BYTES));
     }
-    let data = std::fs::read(path).map_err(unreadable)?;
-    on_thread(TIMEOUT, move || read_contents(data))?
+    let data = crate::pdf::bytes_of(path)?;
+    on_thread(TIMEOUT, move || {
+        read_contents(std::sync::Arc::new(crate::pdf::Given(data)))
+    })?
 }
 
 /// The outline of the PDF in `data` (see [`contents`]).
-fn read_contents(data: Vec<u8>) -> Result<Option<Vec<ContentsItem>>, DecodeError> {
+fn read_contents(data: impl Into<hayro::hayro_syntax::PdfData>) -> Result<Option<Vec<ContentsItem>>, DecodeError> {
     let pdf = match Pdf::new(data) {
         Ok(pdf) => pdf,
         Err(LoadPdfError::Decryption(_)) => return Err(unreadable("the PDF is protected with a password")),

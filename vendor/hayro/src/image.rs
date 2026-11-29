@@ -283,30 +283,16 @@ impl Renderer<'_> {
                     new_height,
                 )
             } else {
-                // PEEKEL: on 32-bit ARM, where pic-scale has no SIMD, a picture shrunk to no less than half is shrunk by an
-                // area average of our own (`shrink`: 275 -> 116 ms for a magazine page's picture on a tablet)
-                let own = if cfg!(target_arch = "arm") {
-                    crate::shrink::rgb(
-                        &rgb.data,
-                        img_width as usize,
-                        img_height as usize,
-                        new_width as usize,
-                        new_height as usize,
-                    )
-                } else {
-                    None
-                };
-                let resized = own.unwrap_or_else(|| {
-                    resize_image_data(
-                        &self.global.scaler,
-                        rgb.data,
-                        img_width,
-                        img_height,
-                        new_width,
-                        new_height,
-                        ImagePixelFormat::Rgb,
-                    )
-                });
+                // PEEKEL: on 32-bit ARM shrunk by an area average of our own (in `resize_image_data`)
+                let resized = resize_image_data(
+                    &self.global.scaler,
+                    rgb.data,
+                    img_width,
+                    img_height,
+                    new_width,
+                    new_height,
+                    ImagePixelFormat::Rgb,
+                );
                 resized
                     .as_chunks::<3>()
                     .0
@@ -609,6 +595,25 @@ fn resize_image_data(
     new_height: u32,
     pixel_format: ImagePixelFormat,
 ) -> Vec<u8> {
+    // PEEKEL: on 32-bit ARM, where pic-scale has no SIMD, a picture of RGB or of one byte a pixel (grey, an alpha, the colour and
+    // the alpha of a picture with alpha) shrunk to no less than half is shrunk by an area average of our own (`shrink`; on a
+    // tablet a textbook's picture with alpha of 1877 x 2389: its colour 211 -> 31 ms, its alpha 67 -> 13.5 ms)
+    if cfg!(target_arch = "arm") {
+        let own = match pixel_format {
+            ImagePixelFormat::Rgb => crate::shrink::rgb,
+            ImagePixelFormat::Luma => crate::shrink::luma,
+            ImagePixelFormat::PremultipliedRgba => |_: &[u8], _, _, _, _| None,
+        };
+        if let Some(resized) = own(
+            &data,
+            src_width as usize,
+            src_height as usize,
+            new_width as usize,
+            new_height as usize,
+        ) {
+            return resized;
+        }
+    }
     match pixel_format {
         ImagePixelFormat::Luma => resize_image_data_impl::<1>(
             scaler,

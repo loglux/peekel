@@ -191,15 +191,16 @@ fn letters_of(page: &Page<'_>, pdf: &Pdf) -> Vec<Letter> {
     letters.letters
 }
 
-fn read(path: &Path) -> Result<Vec<u8>, DecodeError> {
+fn read(path: &Path) -> Result<crate::pdf::Bytes, DecodeError> {
     if std::fs::metadata(path).map_err(unreadable)?.len() > MAX_BYTES {
         return Err(DecodeError::FileTooLarge(MAX_BYTES));
     }
-    std::fs::read(path).map_err(unreadable)
+    crate::pdf::bytes_of(path)
 }
 
-fn open(data: Vec<u8>) -> Result<Pdf, DecodeError> {
-    Pdf::new(data).map_err(|e| unreadable(format!("the PDF cannot be read ({e:?})")))
+fn open(data: crate::pdf::Bytes) -> Result<Pdf, DecodeError> {
+    Pdf::new(std::sync::Arc::new(crate::pdf::Given(data)))
+        .map_err(|e| unreadable(format!("the PDF cannot be read ({e:?})")))
 }
 
 /// The text of every page (an empty string for a page with none), or `None` when no page has any (a scan). For a search in the book.

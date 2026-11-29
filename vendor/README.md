@@ -1,12 +1,13 @@
 # Crates of other projects, kept here with a change for Peekel
 
-Not members of the workspace (`exclude` in `Cargo.toml`), so our lints do not judge their code; `hayro` and `hayro-syntax` take
-the place of the crates.io ones through `[patch.crates-io]`. Each keeps its own licence files. Every change of ours is marked `PEEKEL`.
+Not members of the workspace (`exclude` in `Cargo.toml`), so our lints do not judge their code; `hayro`, `hayro-syntax` and `hayro-interpret`
+take the place of the crates.io ones through `[patch.crates-io]`. Each keeps its own licence files. Every change of ours is marked `PEEKEL`.
 
 | Folder | What | From | Licence |
 |---|---|---|---|
 | `hayro` | hayro's renderer, 0.9.0 | crates.io, `hayro` 0.9.0 (github.com/LaurenzV/hayro); its example left out | MIT OR Apache-2.0 |
 | `hayro-syntax` | hayro's PDF reader, 0.9.0 | crates.io, `hayro-syntax` 0.9.0 (github.com/LaurenzV/hayro) | MIT OR Apache-2.0 |
+| `hayro-interpret` | hayro's interpreter, 0.9.0 | crates.io, `hayro-interpret` 0.9.0 (github.com/LaurenzV/hayro); its examples left out | MIT OR Apache-2.0 |
 | `zune-jpeg` | the JPEG decoder, 0.5.16-rc4 | github.com/etemesi254/zune-image, branch `dev`, commit `b077e9badc9257e7e9b206f0a3f3f2fc7ad64227` (27 November 2026), `crates/zune-jpeg` | MIT OR Apache-2.0 OR Zlib |
 | `zune-core` | what zune-jpeg is built on, 0.5.4 | the same commit, `crates/zune-core` | MIT OR Apache-2.0 OR Zlib |
 
@@ -36,5 +37,25 @@ and only a 32-bit ARM build that sets both turns it on; `src/lib.rs` denies unsa
 NEON module may allow it. `shrink_rgb` is public (hidden) for `core/tests/shrink.rs`. Measured: docs/development.md, "Where a
 page with a whole picture spends its time on 32-bit ARM". Other changes: `Cargo.toml` without the example, with the feature.
 
+Since 29 November 2026 `src/shrink.rs` shrinks a picture of one byte a pixel too (`luma`: grey, and the colour and alpha of a
+picture with alpha, which hayro shrinks apart, premultiplied), with its own NEON for the pass across, and `resize_image_data`
+in `src/image.rs` tries it for every RGB and one-byte shrink on 32-bit ARM (pictures with alpha, grey scans included). The rows
+go one at a time through a buffer of one row. A textbook's picture with alpha of 1877 x 2389 on the tablet: colour 211 -> 31 ms,
+alpha 67 -> 13.5 ms. `shrink_luma` is public (hidden) for `core/tests/shrink.rs`. Measured: docs/development.md, "Pictures with
+alpha shrunk by our own area average".
+
 **When to drop it.** When `pic-scale` has SIMD on 32-bit ARM (once Rust makes the intrinsics stable, rust-lang/rust#111800), or
 hayro shrinks another way that is as fast there. A newer hayro is taken by copying it here again and making the change again.
+
+**`hayro-interpret`: the colours of a picture converted once each on 32-bit ARM (29 November 2026).** hayro-interpret turns a
+picture in CMYK (or grey, or of an ICC profile) into RGB with `moxcms`, whose SIMD is for `aarch64` only: on a 32-bit tablet a
+textbook's scheme in CMYK of 1324 x 1339 took 607 ms of its page's 920. Such a picture has few colours (508 there).
+`src/color/remembered.rs` converts each colour met by moxcms once and keeps the answer in a table of 4096 slots, so the bytes are
+moxcms's own; a stretch of 16 384 pixels of which more than a quarter asked moxcms (a photograph) has the rest converted in one
+call, as before. `src/color/icc.rs` calls it for pictures of 65 536 pixels or more on 32-bit ARM only; anything else goes to
+moxcms in one call as before. 18 ms there; the page 920 -> 361 ms. `each_colour` is public (hidden) for
+`core/tests/colours.rs`, which compares it with moxcms. Measured: docs/development.md, "The colours of a picture converted once".
+Other changes: `Cargo.toml` without the examples and their dev-dependency.
+
+**When to drop it.** When moxcms has SIMD on 32-bit ARM, or converts few colours fast by itself. A newer hayro is taken by copying
+it here again and making the change again.

@@ -6,6 +6,11 @@
 //! NEON written by hand (`nightly-neon`); both give the same bytes. Against `pic-scale`'s Hermite the mean difference is under
 //! half a level of 255. Measured 27 November 2026 (vendor/README.md).
 //!
+//! A picture of one byte a pixel (grey, or the alpha of a picture with alpha, whose colour and alpha hayro shrinks apart) is
+//! shrunk the same way since 29 November 2026, with its own NEON for the pass across: on the tablet the alpha of a textbook's
+//! picture of 1877 x 2389 took 67 ms in `pic-scale`, 13.5 ms so. The rows are averaged one at a time into a buffer of one row, not
+//! of the whole picture (that was 8 MB more at the peak for that picture).
+//!
 //! Each output sample is the average of the input samples it covers, weighted by how much of each it covers: at most three per
 //! axis while the picture shrinks to no less than half. The rows are averaged first, rounded to bytes, then across.
 
@@ -24,21 +29,47 @@ pub fn rgb(
     new_width: usize,
     new_height: usize,
 ) -> Option<Vec<u8>> {
+    shrink(data, 3, width, height, new_width, new_height)
+}
+
+/// A picture of one byte a pixel (grey, or an alpha), shrunk as [`rgb`] shrinks one of three. Added 29 November 2026 for the
+/// pictures with alpha, whose colour and alpha are shrunk apart; both by the same weights and roundings, so that a colour
+/// premultiplied by its alpha stays no greater than it.
+pub fn luma(
+    data: &[u8],
+    width: usize,
+    height: usize,
+    new_width: usize,
+    new_height: usize,
+) -> Option<Vec<u8>> {
+    shrink(data, 1, width, height, new_width, new_height)
+}
+
+fn shrink(
+    data: &[u8],
+    channels: usize,
+    width: usize,
+    height: usize,
+    new_width: usize,
+    new_height: usize,
+) -> Option<Vec<u8>> {
     let fits = |from: usize, to: usize| from >= TAPS && to >= 1 && to <= from && from <= to * 2;
-    if !fits(width, new_width) || !fits(height, new_height) || data.len() != width.checked_mul(height)?.checked_mul(3)? {
+    if !fits(width, new_width)
+        || !fits(height, new_height)
+        || data.len() != width.checked_mul(height)?.checked_mul(channels)?
+    {
         return None;
     }
     let (rows, cols) = (taps(height, new_height), taps(width, new_width));
-    let line = width * 3;
-    let mut mid = vec![0_u8; line * new_height];
-    for ((start, weights), out) in rows.iter().zip(mid.chunks_exact_mut(line)) {
+    let line = width * channels;
+    // one row averaged down at a time, then across: a picture's worth of rows between the passes was 8 MB more at the peak
+    let mut mid = vec![0_u8; line];
+    let mut out = vec![0_u8; new_width * new_height * channels];
+    let across = Across::new(&cols, width, channels);
+    for ((start, weights), out) in rows.iter().zip(out.chunks_exact_mut(new_width * channels)) {
         let row = |t: usize| &data[(start + t) * line..][..line];
-        down(out, [row(0), row(1), row(2)], *weights);
-    }
-    let mut out = vec![0_u8; new_width * new_height * 3];
-    let across = Across::new(&cols, width);
-    for (row, out) in mid.chunks_exact(line).zip(out.chunks_exact_mut(new_width * 3)) {
-        across.run(row, out);
+        down(&mut mid, [row(0), row(1), row(2)], *weights);
+        across.run(&mid, out);
     }
     Some(out)
 }
@@ -89,6 +120,8 @@ struct Across<'a> {
     #[cfg_attr(not(all(feature = "nightly-neon", target_arch = "arm", target_feature = "neon")), allow(dead_code))]
     groups: Vec<Group>,
     one_by_one_from: usize,
+    /// The bytes of a pixel: three (RGB) or one.
+    channels: usize,
 }
 
 /// Eight output pixels made from the 24 input pixels from `first`: for each tap, where in those 24 each output takes it and its
@@ -101,7 +134,7 @@ struct Group {
 }
 
 impl<'a> Across<'a> {
-    fn new(cols: &'a [(usize, [u8; TAPS])], width: usize) -> Self {
+    fn new(cols: &'a [(usize, [u8; TAPS])], width: usize, channels: usize) -> Self {
         let mut groups = Vec::new();
         let mut x = 0;
         if cfg!(all(feature = "nightly-neon", target_arch = "arm", target_feature = "neon")) {
@@ -121,16 +154,21 @@ impl<'a> Across<'a> {
                 x += 8;
             }
         }
-        Self { cols, groups, one_by_one_from: x }
+        Self { cols, groups, one_by_one_from: x, channels }
     }
 
     fn run(&self, row: &[u8], out: &mut [u8]) {
         #[cfg(all(feature = "nightly-neon", target_arch = "arm", target_feature = "neon"))]
-        neon::across(&self.groups, row, out);
+        if self.channels == 3 {
+            neon::across(&self.groups, row, out);
+        } else {
+            neon::across_one(&self.groups, row, out);
+        }
         for (x, &(start, weights)) in self.cols.iter().enumerate().skip(self.one_by_one_from) {
-            for c in 0..3 {
-                let at = |t: usize| row[(start + t) * 3 + c];
-                out[x * 3 + c] = blend([at(0), at(1), at(2)], weights);
+            let n = self.channels;
+            for c in 0..n {
+                let at = |t: usize| row[(start + t) * n + c];
+                out[x * n + c] = blend([at(0), at(1), at(2)], weights);
             }
         }
     }
@@ -167,6 +205,26 @@ mod neon {
                     *colour = vrshrn_n_u16::<7>(sum);
                 }
                 vst3_u8(output.as_mut_ptr(), uint8x8x3_t(colours[0], colours[1], colours[2]));
+            }
+        }
+    }
+
+    /// The same for a picture of one byte a pixel: the 24 input bytes as one table (`vld1` three times), eight output bytes.
+    pub(super) fn across_one(groups: &[Group], row: &[u8], out: &mut [u8]) {
+        for (g, group) in groups.iter().enumerate() {
+            let Some(input) = row.get(group.first..group.first + 24) else { return };
+            let Some(output) = out.get_mut(g * 8..(g + 1) * 8) else { return };
+            // SAFETY: `input` is 24 bytes (three loads of 8), `output` 8 (one store of 8), the look-ups read the 8-byte arrays of
+            // `group`; NEON is there, as the target is built with it (`target_feature = "neon"`).
+            unsafe {
+                let p = input.as_ptr();
+                let table = uint8x8x3_t(vld1_u8(p), vld1_u8(p.add(8)), vld1_u8(p.add(16)));
+                let mut sum = vdupq_n_u16(0);
+                for t in 0..TAPS {
+                    let picked = vtbl3_u8(table, vld1_u8(group.at[t].as_ptr()));
+                    sum = vmlal_u8(sum, picked, vld1_u8(group.weights[t].as_ptr()));
+                }
+                vst1_u8(output.as_mut_ptr(), vrshrn_n_u16::<7>(sum));
             }
         }
     }

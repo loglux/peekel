@@ -41,10 +41,7 @@ pub fn of(path: &Path) -> Title {
 
 /// From the whole PDF, as `info::of` reads it.
 fn whole_pdf(path: &Path) -> (Option<String>, Option<String>) {
-    let Ok(data) = crate::guard::read_limited(path, crate::pdf::MAX_BYTES) else {
-        return (None, None);
-    };
-    let rows = crate::pdf::properties(data);
+    let rows = crate::pdf::properties_of(path);
     let value = |label: &str| rows.iter().find(|(l, _)| l == label).map(|(_, v)| v.clone());
     (value("Title"), value("Author"))
 }
