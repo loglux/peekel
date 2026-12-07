@@ -20,6 +20,8 @@ flate2 = "1.1"
 peekel-djvu = { path = "../djvu" }
 moxcms = "0.8.1"
 hayro = "0.9.0"
+# the curve over the edges of what a PDF draws (vendor/vello_common, coverage.rs); the version hayro's vello_cpu takes
+vello_common = "0.3.0"
 # already in the tree (hayro uses it): the names, weight and letters of a font file
 skrifa = "0.46.2"
 roxmltree = "0.21.2"

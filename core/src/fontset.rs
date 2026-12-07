@@ -6,8 +6,9 @@
 //! - the free fonts that have the same letter widths as the common ones (SIL OFL; measured, `docs/backlog.md` item 5): Carlito for
 //!   Calibri, Liberation Sans, Serif and Mono for Arial, Times New Roman and Courier New. Selawik stands for Segoe UI (its Latin letters
 //!   are as wide, it has no Cyrillic: the next family of the list gives those) and Caladea for Cambria (a look-alike only: its widths
-//!   differ). They are named after the family wanted, in the list that `font-family` takes, so that a machine that has the original
-//!   uses it and one that has not uses the free one;
+//!   differ). After Liberation come Arimo, Tinos and Cousine, the fonts Liberation 2 was made from, of the same widths: Android's
+//!   downloadable fonts give them, and the reader fetches them there. They are named after the family wanted, in the list that
+//!   `font-family` takes, so that a machine that has the original uses it and one that has not uses the free one;
 //! - a folder of the user's own fonts (the originals copied from their Windows or Office), `PEEKEL_FONTS` or the `fonts` line of the
 //!   settings, looked in first;
 //! - the folder of the program's own for fonts it was given (`peekel/fonts` in the user's data folder), the folder `fonts` beside the
@@ -20,10 +21,10 @@ use std::sync::Mutex;
 const ANALOGUES: &[(&str, &[&str])] = &[
     ("Calibri", &["Carlito"]),
     ("Cambria", &["Caladea"]),
-    ("Arial", &["Liberation Sans"]),
-    ("Times New Roman", &["Liberation Serif"]),
-    ("Courier New", &["Liberation Mono"]),
-    ("Segoe UI", &["Selawik", "Liberation Sans"]),
+    ("Arial", &["Liberation Sans", "Arimo"]),
+    ("Times New Roman", &["Liberation Serif", "Tinos"]),
+    ("Courier New", &["Liberation Mono", "Cousine"]),
+    ("Segoe UI", &["Selawik", "Liberation Sans", "Arimo"]),
 ];
 
 /// The families that stand for `family` (capitals do not matter), none when it is not one that has an analogue.
@@ -32,6 +33,15 @@ pub fn analogues(family: &str) -> &'static [&'static str] {
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case(family.trim()))
         .map_or(&[], |(_, free)| *free)
+}
+
+/// The free families that stand for the family whose `key` is `wanted` (a PDF names Times New Roman `TimesNewRoman`).
+pub(crate) fn analogues_by_key(wanted: &str, key: fn(&str) -> String) -> Vec<&'static str> {
+    ANALOGUES
+        .iter()
+        .filter(|(name, _)| key(name) == wanted)
+        .flat_map(|(_, free)| free.iter().copied())
+        .collect()
 }
 
 /// `family` followed by its free analogues, as the list a `font-family` takes: `Calibri, Carlito`. The name is not changed.
@@ -62,11 +72,22 @@ pub fn expand(list: &str) -> String {
 /// The folders the viewer was told of by its settings, looked in after `PEEKEL_FONTS` and before the program's own.
 static GIVEN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-/// Tells which folders the user's own fonts are in (the viewer reads them from its settings); to be called before the first text is drawn.
+/// Tells which folders the user's own fonts are in (the viewer reads them from its settings); to be called before the first text is
+/// drawn, or followed by [`reload`].
 pub fn set_user_dirs(dirs: Vec<PathBuf>) {
     if let Ok(mut given) = GIVEN.lock() {
         *given = dirs;
     }
+}
+
+/// Reads the fonts again, from the next text drawn or measured on: a font put into one of the folders after the first text (one the
+/// reader fetched) is used then, in the PDF already open too (it is read again at its next page). A drawing already parsed keeps the
+/// fonts it found.
+pub fn reload() {
+    crate::svg::forget_fonts();
+    crate::measure::forget();
+    crate::pdf_fonts::forget();
+    crate::pdf::forget_kept();
 }
 
 /// The program's own folder of fonts: `peekel/fonts` in the user's data folder (`%LOCALAPPDATA%` on Windows, `XDG_DATA_HOME` or
@@ -107,12 +128,13 @@ pub fn dirs() -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn a_common_office_font_is_followed_by_the_free_font_of_its_width() {
         assert_eq!(with_analogues("Calibri"), "Calibri, Carlito");
-        assert_eq!(with_analogues("arial"), "arial, Liberation Sans");
-        assert_eq!(with_analogues("Segoe UI"), "Segoe UI, Selawik, Liberation Sans");
+        assert_eq!(with_analogues("arial"), "arial, Liberation Sans, Arimo");
+        assert_eq!(with_analogues("Segoe UI"), "Segoe UI, Selawik, Liberation Sans, Arimo");
     }
 
     #[test]
@@ -125,13 +147,21 @@ mod tests {
     fn a_list_gets_the_analogues_after_each_family_and_none_twice() {
         assert_eq!(
             expand("Segoe UI, Arial, sans-serif"),
-            "Segoe UI, Selawik, Liberation Sans, Arial, sans-serif"
+            "Segoe UI, Selawik, Liberation Sans, Arimo, Arial, sans-serif"
         );
         assert_eq!(
             expand("Calibri, Carlito, Arial"),
-            "Calibri, Carlito, Arial, Liberation Sans"
+            "Calibri, Carlito, Arial, Liberation Sans, Arimo"
         );
         assert_eq!(expand(""), "");
+    }
+
+    #[test]
+    fn the_fonts_are_read_again_after_a_reload() {
+        let before = crate::svg::fonts();
+        assert!(Arc::ptr_eq(&before, &crate::svg::fonts()), "read once");
+        reload();
+        assert!(!Arc::ptr_eq(&before, &crate::svg::fonts()), "read again");
     }
 
     #[test]

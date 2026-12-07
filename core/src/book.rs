@@ -293,6 +293,10 @@ pub enum Block {
 pub struct LaidPage {
     pub page: Page,
     pub words: Vec<Word>,
+    /// The number of each of `words` in the book's count of words (the count `place` is in, `docs/internal/selection.md`): the head
+    /// of a word broken at a line's end and its tail have the same number, as the cut pieces of one word do; the bar of a table's row
+    /// set as a line, and a table's header drawn again on the next page, have none.
+    pub numbers: Vec<Option<usize>>,
     pub text: String,
     /// The place of the page in the book: how many words come before it. It does not depend on the size of the text, so the reader's
     /// place is found again when the book is laid out at another size (`page_at`).
@@ -328,6 +332,7 @@ impl Laid {
                         .iter()
                         .map(|w| std::mem::size_of::<Word>() + w.text.len())
                         .sum::<usize>()
+                    + p.numbers.len() * std::mem::size_of::<Option<usize>>()
                     + p.text.len()
             })
             .sum()
@@ -533,6 +538,11 @@ struct Unit {
 impl Unit {
     fn text(&self) -> String {
         self.pieces.iter().map(|(t, _, _)| t.as_str()).collect()
+    }
+
+    /// Whether this is the bar between the cells of a table's row set as a line (no word of the text).
+    fn is_bar(&self) -> bool {
+        self.more && self.whole.is_none() && self.pieces.len() == 1 && self.pieces[0].0 == TABLE_BAR
     }
 
     /// The word, whole if this is a part of one.
@@ -1322,6 +1332,7 @@ impl Builder {
         LaidPage {
             page: Page::new(self.width, self.height),
             words: Vec::new(),
+            numbers: Vec::new(),
             text: String::new(),
             place: self.words,
             numbered: true,
@@ -1629,9 +1640,12 @@ impl Builder {
                 };
                 let baseline = y + TABLE_VPAD + i as f32 * line_height + size * 1.02;
                 let words_before = self.words;
+                let numbered = self.page.numbers.len();
                 let words = self.put_line(line, (x + TABLE_PAD + shift, baseline), space, size);
                 if !count {
+                    // a header drawn again: not counted, and its words have no numbers of their own
                     self.words = words_before;
+                    self.page.numbers[numbered..].iter_mut().for_each(|n| *n = None);
                 }
                 text_of_rows[cell.row - rows.start].extend(words);
             }
@@ -1674,9 +1688,16 @@ impl Builder {
             if !unit.tail || first_of_page {
                 words_of_line.push(word.clone());
             }
-            if !unit.tail && !unit.more {
+            // the number of the word in the book's count: a new word takes the next; a tail or a cut piece is the word before
+            let number = if unit.is_bar() {
+                None
+            } else if !unit.tail && !unit.more {
                 self.words += 1;
-            }
+                Some(self.words - 1)
+            } else {
+                self.words.checked_sub(1)
+            };
+            self.page.numbers.push(number);
             self.page.words.push(Word {
                 text: word,
                 rect: Rect {
@@ -1844,6 +1865,7 @@ fn lay_out_part(
         page: LaidPage {
             page: Page::new(page.0 / k, page.1 / k),
             words: Vec::new(),
+            numbers: Vec::new(),
             text: String::new(),
             place: part.first_word,
             numbered: true,
@@ -1947,6 +1969,7 @@ fn joined(parts: Vec<Laid>, words: usize, percent: u32, page: (f32, f32)) -> Lai
         book.pages.push(LaidPage {
             page: Page::new(book.size.0, book.size.1),
             words: Vec::new(),
+            numbers: Vec::new(),
             text: String::new(),
             place: words,
             numbered: false,
@@ -2470,6 +2493,20 @@ pub fn page_within(
     Ok((laid_page(laid, page)?.render_within(max_width, max_height)?, count))
 }
 
+/// The part `part` of page `page` (x, y, width, height in fractions of the page, 0 to 1; past the end, the last page) drawn alone,
+/// exactly `width` x `height` pixels, with the number of pages ([`Page::render_part`]): a reader's loupe, sharp at any size and
+/// without the whole page drawn at it.
+pub fn page_part(
+    laid: &Laid,
+    page: usize,
+    part: [f64; 4],
+    width: u32,
+    height: u32,
+) -> Result<(RgbaImage, usize), DecodeError> {
+    let count = laid.pages.len();
+    Ok((laid_page(laid, page)?.render_part(part, width, height)?, count))
+}
+
 /// Page `page` of the whole book (past the end, the last) as it is drawn, with its number.
 fn laid_page(laid: &Laid, page: usize) -> Result<Page, DecodeError> {
     let index = page.min(laid.pages.len().saturating_sub(1));
@@ -2499,6 +2536,29 @@ pub fn place_of(laid: &Laid, page: usize) -> usize {
     laid.pages
         .get(page.min(laid.pages.len().saturating_sub(1)))
         .map_or(0, |p| p.place)
+}
+
+/// The words of `pages` by their numbers in the book's count, in order, each once and whole: the tail of a word broken at a line's end
+/// (the same text as its head) is passed over, the cut pieces of a word wider than a line are joined; the words with no number (a
+/// header drawn again, the bar of a row set as a line) are left out. `docs/internal/selection.md`.
+pub fn numbered_words(pages: &[LaidPage]) -> Vec<(usize, String)> {
+    let mut out: Vec<(usize, String)> = Vec::new();
+    let mut last_piece = String::new();
+    for page in pages {
+        for (word, number) in page.words.iter().zip(&page.numbers) {
+            let Some(number) = *number else { continue };
+            match out.last_mut() {
+                Some((n, text)) if *n == number => {
+                    if word.text != last_piece {
+                        text.push_str(&word.text);
+                    }
+                }
+                _ => out.push((number, word.text.clone())),
+            }
+            last_piece.clone_from(&word.text);
+        }
+    }
+    out
 }
 
 /// The page that place `place` is on: the first that starts there (a cover, a page of a picture, come before the text that follows
@@ -2867,6 +2927,68 @@ mod tests {
             .unwrap_or("");
         let row: usize = first_key.trim_start_matches('k').parse().expect("a row");
         assert_eq!(second.place, 1 + 2 + row * 3);
+    }
+
+    #[test]
+    fn each_word_has_its_number_in_the_books_count_the_same_at_any_shape_and_size() {
+        // words broken at a line's end, a word wider than a line cut into pieces, a table going on to another page with its header
+        let paragraph =
+            "Internationalisation of extraordinarily incomprehensible characteristics, again and again. ".repeat(12);
+        let long = format!(
+            "A link: https://example.org/{} ends here.",
+            "abcdefghij0123456789".repeat(8)
+        );
+        let mut head = row(vec![
+            Cell {
+                head: true,
+                ..cell("Key")
+            },
+            cell("Value"),
+        ]);
+        head.head = true;
+        let mut rows = vec![head];
+        rows.extend((0..60).map(|i| row(vec![cell(&format!("k{i}")), cell(&format!("v{i} more"))])));
+        let mut blocks: Vec<Block> = (0..6).map(|_| text(&paragraph)).collect();
+        blocks.push(text(&long));
+        blocks.push(Block::Table(Table { rows, left: 0.0 }));
+        blocks.push(text("After."));
+        let count = words_in(&blocks);
+        let own = lay_out(&blocks, usize::MAX);
+        let wide = lay_out_on(&blocks, usize::MAX, 100, page_for(Some((1920, 1080))));
+        let large = lay_out_at(&blocks, usize::MAX, 200);
+        for laid in [&own, &wide, &large] {
+            assert!(laid.pages.iter().all(|p| p.numbers.len() == p.words.len()));
+            // each page's place is the number of its first numbered word, or less (a header drawn again comes first), or one more
+            // (the page starts with the tail of a word broken on the page before: that word's number)
+            for page in &laid.pages {
+                if let Some(first) = page.numbers.iter().flatten().next() {
+                    assert!(page.place <= *first + 1, "{} against {first}", page.place);
+                }
+            }
+        }
+        let words = numbered_words(&own.pages);
+        assert_eq!(
+            words.iter().map(|w| w.0).collect::<Vec<_>>(),
+            (0..count).collect::<Vec<_>>()
+        );
+        assert_eq!(numbered_words(&wide.pages), words);
+        assert_eq!(numbered_words(&large.pages), words);
+        // a word made whole, the long one joined, the header once
+        assert!(words.iter().any(|w| w.1 == "incomprehensible"));
+        assert!(
+            words
+                .iter()
+                .any(|w| w.1.starts_with("https://example.org/abcdefghij") && w.1.len() > 160)
+        );
+        assert_eq!(words.iter().filter(|w| w.1 == "Key").count(), 1);
+        assert!(
+            wide.pages
+                .iter()
+                .flat_map(|p| &p.words)
+                .filter(|w| w.text == "Key")
+                .count()
+                > 1
+        );
     }
 
     #[test]

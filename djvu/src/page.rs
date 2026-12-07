@@ -639,6 +639,7 @@ pub const MAX_PIXELS: usize = 100_000_000;
 
 /// The colours of the shapes of a page (the `FGbz` chunk, spec 8.3.10): a palette, and for each shape put on the page (each blit, in
 /// order) the number of its colour in the palette.
+#[derive(Debug)]
 struct Palette {
     colours: Vec<[u8; 3]>,
     indices: Vec<u16>,
@@ -971,6 +972,191 @@ pub fn render_smaller(
     Ok(reduced(page, dictionary, out_w, out_h, look)?
         .filter(|small| (small.width, small.height) == (out_w, out_h))
         .map(|small| turned(corrected(small, page.info.gamma), page.info.rotation)))
+}
+
+/// The part of the page at column `x`, row `y`, `part_w` x `part_h` pixels (kept within the page) put together alone, at the page's
+/// own size: the same pixels as [`render_with`] gives there, without the whole page ([`Pieces`], made for the one part). `None` for a
+/// page that its `INFO` turns and for a mask in Fax G4 (`Smmr`): the caller makes the whole page there.
+///
+/// # Errors
+/// As [`render`]; [`Error::BadPage`] for a part with no pixels.
+pub fn render_part(
+    page: &Page<'_, '_>,
+    dictionary: Option<&jb2::Dictionary>,
+    part: (usize, usize, usize, usize),
+) -> Result<Option<Pixmap>, Error> {
+    match Pieces::of(page, dictionary)? {
+        Some(pieces) => pieces.render_part(dictionary, part).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// What a page is put together from, decoded once and kept, for its parts to be put together alone ([`Pieces::render_part`]): the
+/// background and the foreground as they are stored (smaller than the page), the shapes of the mask and where each is put
+/// ([`jb2::decode_shapes`]: no bitmap of the whole page), and the colours of the shapes. For a reader's loupe, which shows one small
+/// place after another: a page of 2000 x 3000 pixels is 18 MB whole, what it is made of a few MB at most (no background at all on most
+/// black and white scans), and each place a hundredth of the page.
+#[derive(Debug)]
+pub struct Pieces {
+    width: usize,
+    height: usize,
+    gamma: f32,
+    background: Option<Pixmap>,
+    foreground: Option<Pixmap>,
+    shapes: Option<jb2::PageShapes>,
+    palette: Option<Palette>,
+}
+
+impl Pieces {
+    /// The pieces of `page`, `dictionary` the shared dictionary of shapes it includes. `None` for a page that its `INFO` turns and for
+    /// a mask in Fax G4 (`Smmr`).
+    ///
+    /// # Errors
+    /// As [`render`].
+    pub fn of(page: &Page<'_, '_>, dictionary: Option<&jb2::Dictionary>) -> Result<Option<Self>, Error> {
+        let (width, height) = (usize::from(page.info.width), usize::from(page.info.height));
+        if width * height > MAX_PIXELS {
+            return Err(Error::BadPage("the page has more pixels than the limit"));
+        }
+        if page.info.rotation != Rotation::None || page.chunks(*b"Smmr").next().is_some() {
+            return Ok(None);
+        }
+        let shapes = page
+            .chunks(*b"Sjbz")
+            .next()
+            .map(|chunk| jb2::decode_shapes(chunk.data, dictionary))
+            .transpose()?;
+        let palette = page
+            .chunks(*b"FGbz")
+            .next()
+            .and_then(|chunk| palette(chunk.data))
+            .filter(|p| shapes.as_ref().is_some_and(|s| p.indices.len() == s.blits.len()));
+        let background = layer(page, *b"BG44", *b"BGjp")?.filter(|bg| bg.width > 0 && bg.height > 0);
+        let foreground = if palette.is_none() && shapes.is_some() {
+            layer(page, *b"FG44", *b"FGjp")?.filter(|fg| fg.width > 0 && fg.height > 0)
+        } else {
+            None
+        };
+        Ok(Some(Self {
+            width,
+            height,
+            gamma: page.info.gamma,
+            background,
+            foreground,
+            shapes,
+            palette,
+        }))
+    }
+
+    /// About how many bytes the pieces hold (the pictures and the shapes of the page; not the shared dictionary).
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        let picture = |p: &Option<Pixmap>| p.as_ref().map_or(0, |p| p.rgb.len());
+        let shapes = self.shapes.as_ref().map_or(0, |s| {
+            s.shapes.iter().map(|b| b.pixels.len()).sum::<usize>() + s.blits.len() * 24
+        });
+        picture(&self.background) + picture(&self.foreground) + shapes
+    }
+
+    /// The size of the page (width, height).
+    #[must_use]
+    pub fn size(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+
+    /// The part at column `x`, row `y`, `part_w` x `part_h` pixels (kept within the page), at the page's own size: the same pixels as
+    /// [`render_with`] gives there. The background made as big as the page for those rows and columns only; of the mask only the
+    /// shapes that fall in the part, in their own colours or the foreground's. `dictionary` as [`Pieces::of`] was given it.
+    ///
+    /// # Errors
+    /// [`Error::BadPage`] for a part with no pixels.
+    pub fn render_part(
+        &self,
+        dictionary: Option<&jb2::Dictionary>,
+        (x, y, part_w, part_h): (usize, usize, usize, usize),
+    ) -> Result<Pixmap, Error> {
+        let (width, height) = (self.width, self.height);
+        let (x, y) = (x.min(width), y.min(height));
+        let (w, h) = (part_w.min(width - x), part_h.min(height - y));
+        if w == 0 || h == 0 {
+            return Err(Error::BadPage("the part of the page has no pixels"));
+        }
+        let mut rgb = vec![255u8; w * h * 3];
+        if let Some(bg) = &self.background {
+            match reduction(bg, width, height) {
+                Some(k) => Upscale::new(bg, k, width, height).fill_part(&mut rgb, x..x + w, y),
+                None => {
+                    // not a whole reduction: the nearest pixel, as `fill_from` takes it
+                    for (row, out) in rgb.chunks_exact_mut(w * 3).enumerate() {
+                        for (column, pixel) in out.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                            let sx = ((x + column) * bg.width / width).min(bg.width - 1);
+                            let sy = ((y + row) * bg.height / height).min(bg.height - 1);
+                            let at = (sy * bg.width + sx) * 3;
+                            pixel.copy_from_slice(&bg.rgb[at..at + 3]);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(drawn) = &self.shapes {
+            // for each pixel of the part, the colour's number and one that painted it last (as `paint_palette` keeps it), or 1 for
+            // black when the shapes have no colours of their own
+            let mut owner = vec![0u16; w * h];
+            let (left, top, right, bottom) = (x as i64, y as i64, (x + w) as i64, (y + h) as i64);
+            for (index, blit) in drawn.blits.iter().enumerate() {
+                let Some(shape) = drawn.shape(dictionary, blit.shape) else {
+                    continue;
+                };
+                if shape.width == 0
+                    || blit.left >= right
+                    || blit.top >= bottom
+                    || blit.left + shape.width as i64 <= left
+                    || blit.top + shape.height as i64 <= top
+                {
+                    continue;
+                }
+                let number = self.palette.as_ref().map_or(0, |p| p.indices[index]);
+                for (sy, line) in shape.pixels.chunks_exact(shape.width).enumerate() {
+                    let py = blit.top + sy as i64;
+                    if py < top || py >= bottom {
+                        continue;
+                    }
+                    for (sx, &pixel) in line.iter().enumerate() {
+                        let px = blit.left + sx as i64;
+                        if pixel == 0 || px < left || px >= right {
+                            continue;
+                        }
+                        let at = (py - top) as usize * w + (px - left) as usize;
+                        let colour = match (&self.palette, &self.foreground) {
+                            (Some(p), _) => p.colours[usize::from(number)],
+                            (None, Some(fg)) => nearest(fg, px as usize, py as usize, width, height),
+                            (None, None) => [0, 0, 0],
+                        };
+                        let painted = &mut owner[at];
+                        let out = &mut rgb[at * 3..][..3];
+                        if *painted == 0 {
+                            out.copy_from_slice(&colour);
+                        } else if let Some(p) = &self.palette
+                            && p.colours[usize::from(*painted - 1)] != colour
+                        {
+                            for (o, c) in out.iter_mut().zip(colour) {
+                                *o = o.saturating_add(c);
+                            }
+                        }
+                        *painted = number.saturating_add(1);
+                    }
+                }
+            }
+        }
+        Ok(corrected(
+            Pixmap {
+                width: w,
+                height: h,
+                rgb,
+            },
+            self.gamma,
+        ))
+    }
 }
 
 /// The size of the picture that the first chunk of the layer `id` gives (the header of the chunk), without decoding the picture.
@@ -1355,11 +1541,18 @@ impl<'a> Upscale<'a> {
     /// The rows of the page from `first` on, as many as `out` holds (`width * 3` bytes each). The two small rows that a row of the
     /// page looks at are mixed first (once for each place they are looked at from), then, along that, the two columns.
     fn fill_rows(&self, out: &mut [u8], width: usize, first: usize) {
+        self.fill_part(out, 0..width, first);
+    }
+
+    /// As [`Upscale::fill_rows`], the columns `columns` of each row only (`out` holds `columns.len() * 3` bytes a row): a part of
+    /// the page, the same pixels as the whole page has there.
+    fn fill_part(&self, out: &mut [u8], columns: std::ops::Range<usize>, first: usize) {
         let small = self.small;
         let stride = small.width * 3;
         let mut line = vec![0u8; stride];
         let mut made_for = i32::MIN;
-        for (row, dst) in out.chunks_exact_mut(width * 3).enumerate() {
+        let xs = &self.xs[columns.clone()];
+        for (row, dst) in out.chunks_exact_mut(columns.len().max(1) * 3).enumerate() {
             let place = self.ys[first + row];
             if place != made_for {
                 let (y0, share) = (small.height - 1 - (place >> 4) as usize, place & 15);
@@ -1370,7 +1563,7 @@ impl<'a> Upscale<'a> {
                 }
                 made_for = place;
             }
-            for (pixel, &place) in dst.as_chunks_mut::<3>().0.iter_mut().zip(&self.xs) {
+            for (pixel, &place) in dst.as_chunks_mut::<3>().0.iter_mut().zip(xs) {
                 let (x0, share) = ((place >> 4) as usize, place & 15);
                 let x1 = (x0 + 1).min(small.width - 1);
                 for (c, value) in pixel.iter_mut().enumerate() {

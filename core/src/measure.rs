@@ -24,6 +24,13 @@ struct Face {
 type Faces = HashMap<(String, bool, bool), Option<Face>>;
 static FACES: Mutex<Option<Faces>> = Mutex::new(None);
 
+/// The faces read so far let go, after the fonts are read again (`fontset::reload`): a family may now be another file.
+pub(crate) fn forget() {
+    if let Ok(mut faces) = FACES.lock() {
+        *faces = None;
+    }
+}
+
 /// The width of `text` in `font`, in points.
 pub fn width(text: &str, font: &Font) -> f32 {
     let key = (crate::page::family(font.family.as_deref()), font.bold, font.italic);

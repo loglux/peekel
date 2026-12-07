@@ -17,8 +17,8 @@ use std::time::Duration;
 use hayro::hayro_interpret::font::{Glyph, GlyphRun};
 use hayro::hayro_interpret::hayro_cmap::BfString;
 use hayro::hayro_interpret::{
-    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache,
-    InterpreterSettings, SoftMask, TransformExt, interpret_page,
+    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache, SoftMask,
+    TransformExt, interpret_page,
 };
 use hayro::hayro_syntax::Pdf;
 use hayro::hayro_syntax::page::Page;
@@ -184,7 +184,7 @@ fn letters_of(page: &Page<'_>, pdf: &Pdf) -> Vec<Letter> {
         hayro::kurbo::Rect::new(0.0, 0.0, f64::from(width), f64::from(height)),
         &cache,
         pdf.xref(),
-        InterpreterSettings::default(),
+        crate::pdf_fonts::settings(),
     );
     let mut letters = Letters::default();
     interpret_page(page, &mut context, &mut letters);

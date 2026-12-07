@@ -150,6 +150,8 @@ impl From<Arc<RgbaImage>> for Picture {
 const SIDE: f32 = 2048.0;
 /// The longest side of a page drawn for a box ([`Page::render_within`]): a column of a 4K screen (1920 x 2160) fits.
 const MAX_SIDE: f32 = 4096.0;
+/// How many times larger than [`Page::render`] draws it a part of a page may be drawn ([`Page::render_part`]): as for a PDF.
+const MOST_LARGER: f32 = 16.0;
 
 /// A colour as red, green, blue.
 pub type Rgb = [u8; 3];
@@ -415,14 +417,64 @@ impl Page {
         self.render_scaled(fit.clamp(1.0 / longest, MAX_SIDE / longest))
     }
 
+    /// The part `part` of the page (x, y, width, height in fractions of the page, each 0 to 1, kept within it) drawn alone on white,
+    /// exactly `width` x `height` pixels: text and lines drawn anew at that size, the part of each picture in it scaled, nothing
+    /// else drawn. A reader's loupe on a laid-out book. Neither side over `MAX_SIDE`, nor the part more than `MOST_LARGER` times
+    /// larger than [`Page::render`] draws it (`TooLarge`).
+    pub fn render_part(&self, part: [f64; 4], width: u32, height: u32) -> Result<RgbaImage, DecodeError> {
+        let (page_w, page_h) = (self.width.max(1.0), self.height.max(1.0));
+        let x0 = part[0].clamp(0.0, 1.0) as f32;
+        let y0 = part[1].clamp(0.0, 1.0) as f32;
+        let x1 = (part[0] + part[2]).clamp(0.0, 1.0) as f32;
+        let y1 = (part[1] + part[3]).clamp(0.0, 1.0) as f32;
+        let (view_w, view_h) = ((x1 - x0) * page_w, (y1 - y0) * page_h);
+        if !(view_w > 0.0 && view_h > 0.0) {
+            return Err(DecodeError::NoRoom);
+        }
+        let (px_w, px_h) = (width.max(1) as f32, height.max(1) as f32);
+        // `render` draws SIDE pixels on the longest side
+        let most = SIDE / page_w.max(page_h) * MOST_LARGER;
+        if px_w > MAX_SIDE || px_h > MAX_SIDE || px_w / view_w > most || px_h / view_h > most {
+            return Err(DecodeError::TooLarge);
+        }
+        self.paint(
+            [x0 * page_w, y0 * page_h, view_w, view_h],
+            (px_w, px_h),
+            (px_w / view_w, px_h / view_h),
+            false,
+        )
+    }
+
     /// The page on white, `scale` pixels to a point.
     fn render_scaled(&self, scale: f32) -> Result<RgbaImage, DecodeError> {
         let (width, height) = (self.width.max(1.0), self.height.max(1.0));
         let (px_w, px_h) = ((width * scale).round().max(1.0), (height * scale).round().max(1.0));
+        self.paint([0.0, 0.0, width, height], (px_w, px_h), (scale, scale), true)
+    }
+
+    /// The part `view` of the page (x, y, width, height in points) on white, `px` (width, height) pixels, `scale` pixels to a point
+    /// across and down; `whole` for the whole page, drawn as it always was.
+    fn paint(&self, view: [f32; 4], px: (f32, f32), scale: (f32, f32), whole: bool) -> Result<RgbaImage, DecodeError> {
+        let [view_x, view_y, width, height] = view;
+        let (px_w, px_h) = px;
+        let (scale_x, scale_y) = scale;
         let mut body = String::new();
         for item in &self.items {
             match item {
                 Item::Text { x, baseline, runs } => {
+                    // a part leaves out the lines far from it (their letters are most of the work), with room for a letter's
+                    // reach above and below its baseline and for the rough measure of its width
+                    if !whole {
+                        let size = runs.iter().map(|(_, font)| font.size).fold(0.0_f32, f32::max);
+                        let long: f32 = runs.iter().map(|(text, font)| text_width(text, font)).sum();
+                        let off = *baseline - 2.0 * size > view_y + height
+                            || *baseline + size < view_y
+                            || *x - size > view_x + width
+                            || *x + 1.5 * long + 2.0 * size < view_x;
+                        if off {
+                            continue;
+                        }
+                    }
                     body += &format!(r#"<text x="{x:.2}" y="{baseline:.2}" xml:space="preserve">"#);
                     for (text, font) in runs {
                         body += &format!(
@@ -499,10 +551,18 @@ impl Page {
                 Item::Picture { .. } => {}
             }
         }
-        let markup = format!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="{px_w}" height="{px_h}" viewBox="0 0 {width:.2} {height:.2}"><rect width="100%" height="100%" fill="#ffffff"/>{body}</svg>"##
-        );
+        // the whole page as it always was; a part from its corner, each side scaled on its own
+        let markup = if whole {
+            format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="{px_w}" height="{px_h}" viewBox="0 0 {width:.2} {height:.2}"><rect width="100%" height="100%" fill="#ffffff"/>{body}</svg>"##
+            )
+        } else {
+            format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="{px_w}" height="{px_h}" viewBox="{view_x:.3} {view_y:.3} {width:.3} {height:.3}" preserveAspectRatio="none"><rect x="{view_x:.3}" y="{view_y:.3}" width="{width:.3}" height="{height:.3}" fill="#ffffff"/>{body}</svg>"##
+            )
+        };
         let mut canvas = svg::render_exact(&markup)?;
+        let (canvas_w, canvas_h) = (canvas.width() as f32, canvas.height() as f32);
         for item in &self.items {
             if let Item::Picture {
                 x,
@@ -512,18 +572,46 @@ impl Page {
                 image,
             } = item
             {
-                let (w, h) = ((width * scale).round().max(1.0), (height * scale).round().max(1.0));
-                if w > 8192.0 || h > 8192.0 {
+                let (w, h) = ((width * scale_x).round().max(1.0), (height * scale_y).round().max(1.0));
+                let (ox, oy) = (((x - view_x) * scale_x).round(), ((y - view_y) * scale_y).round());
+                // a picture off the part is not drawn
+                if ox >= canvas_w || oy >= canvas_h || ox + w <= 0.0 || oy + h <= 0.0 {
+                    continue;
+                }
+                let inside = ox >= 0.0 && oy >= 0.0 && ox + w <= canvas_w && oy + h <= canvas_h;
+                if inside && (w > 8192.0 || h > 8192.0) {
                     continue;
                 }
                 // a packed picture spoilt past its header is left out
                 let Some(image) = image.pixels() else {
                     continue;
                 };
-                let scaled = crate::resize::triangle(&image, w as u32, h as u32);
                 // what is clear in the picture lets the white of the page through
-                let (ox, oy) = ((x * scale).round() as i64, (y * scale).round() as i64);
-                imageops::overlay(&mut canvas, &scaled, ox, oy);
+                if inside || whole {
+                    if w > 8192.0 || h > 8192.0 {
+                        continue;
+                    }
+                    let scaled = crate::resize::triangle(&image, w as u32, h as u32);
+                    imageops::overlay(&mut canvas, &scaled, ox as i64, oy as i64);
+                    continue;
+                }
+                // only the piece of the picture within the part, scaled to where it lands (never the whole picture at that size)
+                let (left, top) = (ox.max(0.0), oy.max(0.0));
+                let (right, bottom) = ((ox + w).min(canvas_w), (oy + h).min(canvas_h));
+                let (iw, ih) = (image.width() as f32, image.height() as f32);
+                let src_x = ((left - ox) / w * iw).floor().clamp(0.0, iw - 1.0);
+                let src_y = ((top - oy) / h * ih).floor().clamp(0.0, ih - 1.0);
+                let src_w = (((right - ox) / w * iw).ceil() - src_x).clamp(1.0, iw - src_x);
+                let src_h = (((bottom - oy) / h * ih).ceil() - src_y).clamp(1.0, ih - src_y);
+                let piece =
+                    imageops::crop_imm(&*image, src_x as u32, src_y as u32, src_w as u32, src_h as u32).to_image();
+                // where the piece's own edges land (it starts at a whole pixel of the picture)
+                let at_x = (ox + src_x / iw * w).round();
+                let at_y = (oy + src_y / ih * h).round();
+                let piece_w = (src_w / iw * w).round().max(1.0);
+                let piece_h = (src_h / ih * h).round().max(1.0);
+                let scaled = crate::resize::triangle(&piece, piece_w as u32, piece_h as u32);
+                imageops::overlay(&mut canvas, &scaled, at_x as i64, at_y as i64);
             }
         }
         // the page is opaque
@@ -584,6 +672,60 @@ mod tests {
             .filter(|&(x, y)| img.get_pixel(x, y).0[0] < 80)
             .count();
         assert!(dark > 1000, "{dark} dark pixels of text");
+    }
+
+    #[test]
+    fn a_part_of_a_page_is_the_same_place_with_the_piece_of_a_picture_in_it() {
+        // a page of 200 x 100 points: text on the left, a picture of two colours (red above, blue below) on the right
+        let mut page = Page::new(200.0, 100.0);
+        page.text(
+            10.0,
+            40.0,
+            "Small print",
+            &Font {
+                size: 12.0,
+                ..Font::default()
+            },
+        );
+        let mut picture = RgbaImage::from_pixel(40, 40, Rgba([255, 0, 0, 255]));
+        for y in 20..40 {
+            for x in 0..40 {
+                picture.put_pixel(x, y, Rgba([0, 0, 255, 255]));
+            }
+        }
+        page.picture(120.0, 30.0, 60.0, 60.0, Arc::new(picture));
+        let whole = page.render().expect("renders");
+        assert_eq!(whole.dimensions(), (2048, 1024));
+        // the right half of the page, over half the picture's height: at the page's own size it is the place cut from the page
+        let part = [0.5, 0.5, 0.5, 0.5];
+        let drawn = page.render_part(part, 1024, 512).expect("a part");
+        let cut = imageops::crop_imm(&whole, 1024, 512, 1024, 512).to_image();
+        let apart: u64 = drawn
+            .as_raw()
+            .iter()
+            .zip(cut.as_raw())
+            .map(|(a, b)| u64::from(a.abs_diff(*b)))
+            .sum();
+        assert!(apart / (1024 * 512 * 4) < 4, "mean {}", apart / (1024 * 512 * 4));
+        // the piece of the picture is where it is on the page: red above its middle (y 60 points), blue below
+        let [r, _, b, _] = drawn.get_pixel(1536 - 1024, 563 - 512).0;
+        assert!(r > 240 && b < 20, "red: {r} {b}");
+        let [r, _, b, _] = drawn.get_pixel(1536 - 1024, 700 - 512).0;
+        assert!(b > 240 && r < 20, "blue: {r} {b}");
+        // four times larger: the same colours at the same places
+        let large = page.render_part(part, 4096, 2048).expect("a part");
+        assert_eq!(large.dimensions(), (4096, 2048));
+        assert!(large.get_pixel(2048, 204).0[0] > 240, "red at four times");
+        assert!(large.get_pixel(2048, 752).0[2] > 240, "blue at four times");
+        // the text drawn anew: the left half of the page has print
+        let left = page.render_part([0.0, 0.25, 0.5, 0.5], 1024, 512).expect("a part");
+        assert!(left.pixels().any(|p| p.0[0] < 80), "print");
+        // past the limits, and no room
+        assert!(matches!(page.render_part(part, 5000, 100), Err(DecodeError::TooLarge)));
+        assert!(matches!(
+            page.render_part([0.5, 0.5, 0.0, 0.5], 10, 10),
+            Err(DecodeError::NoRoom)
+        ));
     }
 
     fn picture_file(name: &str) -> Vec<u8> {

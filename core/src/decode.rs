@@ -438,6 +438,29 @@ pub fn decode_page_within(
     }
 }
 
+/// For a book whose text flows ([`text_flows`]): the part `part` of page `page` as laid out last (x, y, width, height in fractions
+/// of the page, 0 to 1) drawn alone, exactly `width` x `height` pixels, and how many pages there are: a reader's loupe, the text
+/// drawn anew at that size, nothing else of the page drawn. `None` for any other file.
+pub fn render_text_part(
+    path: &Path,
+    page: usize,
+    part: [f64; 4],
+    width: u32,
+    height: u32,
+) -> Option<Result<(RgbaImage, usize), DecodeError>> {
+    if crate::fb2::is_fb2(path) {
+        Some(crate::fb2::render_page_part(path, page, part, width, height))
+    } else if crate::epub::is_epub(path) {
+        Some(crate::epub::render_page_part(path, page, part, width, height))
+    } else if crate::html::is_html(path) {
+        Some(crate::html::render_page_part(path, page, part, width, height))
+    } else if crate::docx::is_docx(path) {
+        Some(crate::docx::render_page_part(path, page, part, width, height))
+    } else {
+        None
+    }
+}
+
 /// The size of a page in pixels (width, height) and how many pages the file has.
 pub type PageSize = ((u32, u32), usize);
 
@@ -481,8 +504,10 @@ pub fn render_page_scaled(path: &Path, page: usize, scale: f64) -> Result<(RgbaI
 /// The part `part` of page `page` (in the pixels of the page as [`decode_page`] gives it, as `content::content_box` finds it) made
 /// exactly `width` x `height` pixels, each side scaled on its own. A DjVu page is made at the size at which the part is that size and
 /// the part is cut out, with no shrinking after (the part may be up to a pixel off where it starts); a part to be made bigger than it
-/// is, and any other file, is cut from the page as [`render_page_scaled`] draws it and resized to the size. With how many pages there
-/// are.
+/// is, and any other file, is cut from the page as [`render_page_scaled`] draws it and resized to the size. A PDF draws only the part,
+/// at the size asked for, larger than the page too (`pdf::render_part`; past its limits, as any other file); a DjVu part of a quarter
+/// of the page or less is put together alone (`djvu::render_part`). With how many pages
+/// there are.
 pub fn render_page_part(
     path: &Path,
     page: usize,
@@ -491,6 +516,12 @@ pub fn render_page_part(
     height: u32,
 ) -> Result<(RgbaImage, usize), DecodeError> {
     let (width, height) = (width.max(1), height.max(1));
+    if crate::pdf::is_pdf(path) {
+        match crate::pdf::render_part(path, page, part, width, height) {
+            Err(DecodeError::TooLarge) => {}
+            drawn => return drawn,
+        }
+    }
     let Some(size) = page_size(path, page) else {
         let (image, count) = decode_page(path, page)?;
         return Ok((
@@ -500,6 +531,12 @@ pub fn render_page_part(
     };
     let ((page_w, page_h), _) = size?;
     let (part_w, part_h) = (part.width.max(1), part.height.max(1));
+    // a small part of a DjVu page (a quarter of it or less: a loupe's place, not a page cropped to its print) is put together alone,
+    // about its own size in memory where the page is some 20 MB (`djvu::render_part`)
+    if crate::djvu::is_djvu(path) && u64::from(part_w) * u64::from(part_h) * 4 <= u64::from(page_w) * u64::from(page_h)
+    {
+        return crate::djvu::render_part(path, page, part, width, height);
+    }
     // the size of the whole page at which the part is `width` x `height`
     let whole = |page: u32, out: u32, part: u32| (f64::from(page) * f64::from(out) / f64::from(part)).round() as u32;
     let (out_w, out_h) = (whole(page_w, width, part_w), whole(page_h, height, part_h));

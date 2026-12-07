@@ -5,7 +5,7 @@ exclude = ["vendor"]
 resolver = "3"
 
 [workspace.package]
-version = "0.10.2"
+version = "0.10.3"
 authors = ["Vladislav Sorokin"]
 edition = "2024"
 rust-version = "1.99"
@@ -37,8 +37,10 @@ strip = true
 
 # hayro-syntax with the JPEG of a page decoded at a reduced size, over zune-jpeg's unreleased reduced IDCT; hayro with a picture
 # shrunk by an area average of our own on 32-bit ARM; hayro-interpret with the colours of a picture converted once each on 32-bit
-# ARM (vendor/README.md)
+# ARM; hayro-font with a font the file does not hold asked of the core when the standard one lacks its letters (vendor/README.md)
 [patch.crates-io]
 hayro = { path = "vendor/hayro" }
 hayro-syntax = { path = "vendor/hayro-syntax" }
 hayro-interpret = { path = "vendor/hayro-interpret" }
+hayro-font = { path = "vendor/hayro-font" }
+vello_common = { path = "vendor/vello_common" }

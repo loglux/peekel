@@ -77,6 +77,10 @@ default-features = false
 [dependencies.rustc-hash]
 version = "2"
 
+# PEEKEL: the curve over the edges of a glyph cached (src/glyph_cache.rs); the vello_common vello_cpu takes
+[dependencies.vello_common]
+version = "0.3"
+
 [dependencies.vello_cpu]
 version = "0.3"
 features = [

@@ -11,7 +11,7 @@ use crate::svg;
 use crate::xml::escape;
 
 /// The families a card's text is set in: Segoe UI, then the free fonts that stand for it (`fontset`), then Arial and the system's.
-const FAMILIES: &str = "Segoe UI, Selawik, Liberation Sans, Arial, sans-serif";
+const FAMILIES: &str = "Segoe UI, Selawik, Liberation Sans, Arimo, Arial, sans-serif";
 
 /// What the signature of an OLE compound file says by itself: it is the container of old Word, Excel and PowerPoint files and also
 /// of Windows Installer packages, Outlook messages, Visio and Publisher files and more, so which one it is is for the

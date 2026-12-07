@@ -360,6 +360,7 @@ dependencies = [
  "kurbo",
  "pic-scale",
  "rustc-hash",
+ "vello_common",
  "vello_cpu",
 ]
 
@@ -382,8 +383,6 @@ dependencies = [
 [[package]]
 name = "hayro-font"
 version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ac7f0c78172573e9bd6eeb17f62c63f4d378b2a2d127c3ee9c2c7cc6fbdf78b"
 dependencies = [
  "bitflags",
  "hayro-cmap",
@@ -827,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "peekel-core"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "base64",
  "flate2",
@@ -842,11 +841,12 @@ dependencies = [
  "roxmltree 0.21.2",
  "simplecss",
  "skrifa 0.46.2",
+ "vello_common",
 ]
 
 [[package]]
 name = "peekel-djvu"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "fax",
  "zune-core 0.5.3",
@@ -855,7 +855,7 @@ dependencies = [
 
 [[package]]
 name = "peekel-far"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "image",
  "peekel-core",
@@ -865,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "peekel-term"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "libc",
  "windows-sys",
@@ -1503,8 +1503,6 @@ dependencies = [
 [[package]]
 name = "vello_common"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73c2fbe53548bcd25c8ff42f75a93770a8611a16b37bee56d7ef7b44e36027f1"
 dependencies = [
  "bytemuck",
  "fearless_simd 0.7.0",

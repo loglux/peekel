@@ -160,8 +160,11 @@ fn rasterize(outline: &BezPath, transform: Affine) -> Option<Option<CachedGlyph>
 
     // TODO: Store a single coverage channel once vello supports one-channel images.
     let mut data = vec![0; usize::from(width) * usize::from(height) * 4];
+    // PEEKEL: the edges through the curve the program set, as every other shape's (vello_common's coverage.rs)
+    let curve = vello_common::coverage::curve();
     rasterizer.for_each_pixel(|idx, coverage| {
-        data[idx * 4 + 3] = (coverage.min(1.0) * 255.0).round() as u8;
+        let alpha = (coverage.min(1.0) * 255.0).round() as u8;
+        data[idx * 4 + 3] = curve.as_ref().map_or(alpha, |table| table[usize::from(alpha)]);
     });
 
     let pixmap = Pixmap::from_parts(

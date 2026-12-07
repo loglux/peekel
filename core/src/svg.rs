@@ -14,7 +14,7 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, RwLock};
 
 use image::RgbaImage;
 use resvg::{tiny_skia, usvg};
@@ -108,25 +108,42 @@ pub(crate) fn set_generic_families(db: &mut usvg::fontdb::Database) {
     }
 }
 
-/// The installed fonts, read once: it takes a while and every SVG with text needs them.
+/// The installed fonts, read once (it takes a while and every SVG with text needs them) and again after [`crate::fontset::reload`].
 ///
 /// The families that stand for "sans serif", "serif" and "monospace" are Arial, Times New Roman and Courier New until
 /// said otherwise, and a machine without them (a Linux one, an Android one) would draw no text in them: each is set to the
 /// first font of a list that is installed (`set_generic_families`).
 pub(crate) fn fonts() -> Arc<usvg::fontdb::Database> {
-    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-    FONTS
-        .get_or_init(|| {
-            let mut db = usvg::fontdb::Database::new();
-            // the user's own fonts first, then those the program was given, then the system's (`fontset`)
-            for dir in crate::fontset::dirs() {
-                db.load_fonts_dir(dir);
-            }
-            db.load_system_fonts();
-            set_generic_families(&mut db);
-            Arc::new(db)
-        })
-        .clone()
+    if let Ok(read) = FONTS.read()
+        && let Some(db) = read.as_ref()
+    {
+        return Arc::clone(db);
+    }
+    let Ok(mut write) = FONTS.write() else {
+        return Arc::new(read_fonts());
+    };
+    Arc::clone(write.get_or_insert_with(|| Arc::new(read_fonts())))
+}
+
+/// The fonts read, `None` before the first text and after [`forget_fonts`].
+static FONTS: RwLock<Option<Arc<usvg::fontdb::Database>>> = RwLock::new(None);
+
+fn read_fonts() -> usvg::fontdb::Database {
+    let mut db = usvg::fontdb::Database::new();
+    // the user's own fonts first, then those the program was given, then the system's (`fontset`)
+    for dir in crate::fontset::dirs() {
+        db.load_fonts_dir(dir);
+    }
+    db.load_system_fonts();
+    set_generic_families(&mut db);
+    db
+}
+
+/// The fonts read so far let go: the next text reads them again. A drawing already parsed keeps the fonts it was made with.
+pub(crate) fn forget_fonts() {
+    if let Ok(mut write) = FONTS.write() {
+        *write = None;
+    }
 }
 
 /// The family `font-family` falls to when an SVG names none: a sans serif one that is installed.

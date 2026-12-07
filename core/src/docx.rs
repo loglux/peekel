@@ -1711,6 +1711,17 @@ pub fn render_page_within(
     book::page_within(&*book::laid(path, blocks)?, page, max_width, max_height)
 }
 
+/// The part `part` of page `page` (fractions of the page) drawn alone, exactly `width` x `height` pixels (`book::page_part`).
+pub fn render_page_part(
+    path: &Path,
+    page: usize,
+    part: [f64; 4],
+    width: u32,
+    height: u32,
+) -> Result<(RgbaImage, usize), DecodeError> {
+    book::page_part(&*book::laid(path, blocks)?, page, part, width, height)
+}
+
 /// The text of every page, for a search.
 pub fn page_texts(path: &Path) -> Result<Option<Vec<String>>, DecodeError> {
     Ok(book::texts(&*book::laid(path, blocks)?))

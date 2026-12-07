@@ -34,6 +34,7 @@ pub mod odt;
 mod office;
 pub mod page;
 pub mod pdf;
+mod pdf_fonts;
 mod pdf_meta;
 mod pdf_outline;
 pub mod pdf_text;

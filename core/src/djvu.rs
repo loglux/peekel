@@ -16,6 +16,7 @@ use std::time::SystemTime;
 use image::RgbaImage;
 use peekel_djvu::document::Document;
 use peekel_djvu::info::Rotation;
+use peekel_djvu::iw44::Pixmap;
 use peekel_djvu::jb2::{self, Dictionary};
 use peekel_djvu::page;
 
@@ -523,6 +524,9 @@ enum Room {
     Scale(f64),
     /// As `Scale`, rougher and faster: the background from its first chunk only (`page::Shrink::FirstChunk`), for finding the print.
     Glance(f64),
+    /// The part at column x, row y, of width x height pixels of the page as it is shown, at the page's own size, put together alone
+    /// (`page::render_part`; a page turned by its `INFO` or with a Fax G4 mask whole, and the part cut from it).
+    Part(usize, usize, usize, usize),
     /// Exactly this many pixels, each side scaled on its own (`page::render_exact`).
     Exact(usize, usize),
 }
@@ -605,9 +609,17 @@ fn draw(data: &Arc<Vec<u8>>, index: usize, room: Room) -> Result<(RgbaImage, usi
                 None => page::render_with(&page, dictionary.as_deref()),
             })
         }
+        Room::Part(x, y, w, h) => match page::render_part(&page, dictionary.as_deref(), (x, y, w, h)) {
+            Ok(Some(part)) => Ok(part),
+            Ok(None) => page::render_with(&page, dictionary.as_deref()).map(|whole| cut_pixmap(&whole, (x, y, w, h))),
+            Err(error) => Err(error),
+        },
         Room::Whole | Room::Scale(_) | Room::Glance(_) => page::render_with(&page, dictionary.as_deref()),
     }
     .map_err(unreadable)?;
+    if pixmap.width == 0 || pixmap.height == 0 {
+        return Err(unreadable("the part of the page has no pixels"));
+    }
     let mut rgba = vec![255u8; pixmap.width * pixmap.height * 4];
     for (out, pixel) in rgba
         .as_chunks_mut::<4>()
@@ -622,6 +634,150 @@ fn draw(data: &Arc<Vec<u8>>, index: usize, room: Room) -> Result<(RgbaImage, usi
     let image = RgbaImage::from_raw(width, height, rgba).ok_or_else(|| unreadable("the page has the wrong size"))?;
     Ok((image, count))
 }
+
+/// The part (x, y, width, height, kept within the picture) of `whole`.
+fn cut_pixmap(whole: &Pixmap, (x, y, w, h): (usize, usize, usize, usize)) -> Pixmap {
+    let (x, y) = (x.min(whole.width), y.min(whole.height));
+    let (w, h) = (w.min(whole.width - x), h.min(whole.height - y));
+    let mut rgb = Vec::with_capacity(w * h * 3);
+    for row in y..y + h {
+        rgb.extend_from_slice(&whole.rgb[(row * whole.width + x) * 3..][..w * 3]);
+    }
+    Pixmap {
+        width: w,
+        height: h,
+        rgb,
+    }
+}
+
+/// The part `part` of page `page` (in the pixels of the page as [`render_page`] gives it, turned as its `INFO` says) put together
+/// alone and made `width` x `height` pixels, and how many pages there are: a reader's loupe, about the part's own size in memory
+/// where the page is some 20 MB (`peekel_djvu::page::render_part`; a page turned or with a Fax G4 mask is made whole and cut). The
+/// part at the page's own size is resized to the size asked for (larger: the scan has no more detail than its own pixels).
+pub fn render_part(
+    path: &Path,
+    page: usize,
+    part: crate::content::PageBox,
+    width: u32,
+    height: u32,
+) -> Result<(RgbaImage, usize), DecodeError> {
+    let (width, height) = (width.max(1), height.max(1));
+    if width > MAX_PART_SIDE || height > MAX_PART_SIDE {
+        return Err(DecodeError::TooLarge);
+    }
+    let rect = (
+        part.x as usize,
+        part.y as usize,
+        part.width as usize,
+        part.height as usize,
+    );
+    let meta = std::fs::metadata(path).map_err(unreadable)?;
+    let key = (path.to_path_buf(), meta.len(), meta.modified().ok(), page);
+    // the pieces of the page kept from the last part asked for, else made now (on a thread of its own, as a page is drawn)
+    let kept = PIECES.lock().ok().and_then(|slot| {
+        slot.as_ref()
+            .filter(|k| k.key == key)
+            .map(|k| (Arc::clone(&k.pieces), k.dictionary.clone(), k.count))
+    });
+    let (pieces, dictionary, count) = match kept {
+        Some(kept) => kept,
+        None => {
+            let data = bytes_for(path, Some(page))?;
+            let made = draw_on_thread("djvu", "the page could not be drawn", || pieces_of(&data, page))?;
+            let Some((pieces, dictionary, count)) = made else {
+                // a page turned by its `INFO` or with a Fax G4 mask: made whole and cut
+                let (image, count) = render_page_within(path, page, Room::Part(rect.0, rect.1, rect.2, rect.3))?;
+                return Ok((sized(image, width, height), count));
+            };
+            let pieces = Arc::new(pieces);
+            if let Ok(mut slot) = PIECES.lock() {
+                // a page whose background is stored almost at its own size (a photograph, a colour scan) has pieces nearly as big as
+                // the page: they are not kept, and each place is made from the page again (slower, and nothing held)
+                *slot = (pieces.bytes() <= KEEP_PIECES_BYTES).then(|| KeptPieces {
+                    key,
+                    pieces: Arc::clone(&pieces),
+                    dictionary: dictionary.clone(),
+                    count,
+                });
+            }
+            (pieces, dictionary, count)
+        }
+    };
+    let pixmap = draw_on_thread("djvu", "the part of the page could not be drawn", || {
+        pieces.render_part(dictionary.as_deref(), rect).map_err(unreadable)
+    })?;
+    Ok((sized(rgba_of(&pixmap)?, width, height), count))
+}
+
+/// The pieces of the last page whose part was asked for ([`render_part`]): a loupe moved over a page puts each place together from
+/// them, without decoding the page again. Some MB at most for a page (`page::Pieces::bytes`), and one page only.
+static PIECES: Mutex<Option<KeptPieces>> = Mutex::new(None);
+
+/// The most bytes of pieces kept ([`PIECES`]): on the sample books of the tests half the pages had 0.8 MB or less and nine in ten
+/// 7.9 MB or less; the few above this were pages with a background stored almost at their own size (docs/internal/djvu.md).
+const KEEP_PIECES_BYTES: usize = 24 * 1024 * 1024;
+
+/// The pieces of a page kept, with the shared dictionary of its shapes and the number of pages of the book.
+struct KeptPieces {
+    /// The book (its path, length and time of change) and the page.
+    key: (PathBuf, u64, Option<SystemTime>, usize),
+    pieces: Arc<page::Pieces>,
+    dictionary: Option<Arc<Dictionary>>,
+    count: usize,
+}
+
+/// What [`pieces_of`] gives: the pieces, the shared dictionary, the number of pages.
+type PiecesMade = (page::Pieces, Option<Arc<Dictionary>>, usize);
+
+/// The pieces of page `index` of the book in `data` (`page::Pieces::of`), its shared dictionary and the number of pages; `None` for a
+/// page turned by its `INFO` or with a Fax G4 mask.
+fn pieces_of(data: &Arc<Vec<u8>>, index: usize) -> Result<Option<PiecesMade>, DecodeError> {
+    let document = Document::parse(data).map_err(unreadable)?;
+    let count = document.page_count();
+    if count == 0 {
+        return Err(unreadable("the document has no pages"));
+    }
+    let entries = document
+        .directory()
+        .map(|directory| directory.entries().unwrap_or_default())
+        .unwrap_or_default();
+    let page = document.page(index.min(count - 1)).map_err(unreadable)?;
+    let dictionary = match page::dictionary_chunk(&document, &entries, &page) {
+        Some((Some(name), chunk)) => Some(included_dictionary(data, name, chunk)?),
+        Some((None, chunk)) => Some(Arc::new(jb2::decode_dictionary(chunk, None).map_err(unreadable)?)),
+        None => None,
+    };
+    let pieces = page::Pieces::of(&page, dictionary.as_deref()).map_err(unreadable)?;
+    Ok(pieces.map(|pieces| (pieces, dictionary, count)))
+}
+
+/// `image` made `width` x `height` (as it is when it is that size already).
+fn sized(image: RgbaImage, width: u32, height: u32) -> RgbaImage {
+    if image.dimensions() == (width, height) {
+        image
+    } else {
+        crate::resize::triangle(&image, width, height)
+    }
+}
+
+/// An RGB picture of the decoder as RGBA, opaque.
+fn rgba_of(pixmap: &Pixmap) -> Result<RgbaImage, DecodeError> {
+    let mut rgba = vec![255u8; pixmap.width * pixmap.height * 4];
+    for (out, pixel) in rgba
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(pixmap.rgb.as_chunks::<3>().0)
+    {
+        out[..3].copy_from_slice(pixel);
+    }
+    let width = u32::try_from(pixmap.width).map_err(unreadable)?;
+    let height = u32::try_from(pixmap.height).map_err(unreadable)?;
+    RgbaImage::from_raw(width, height, rgba).ok_or_else(|| unreadable("the picture has the wrong size"))
+}
+
+/// The longest side of a part made by [`render_part`].
+const MAX_PART_SIDE: u32 = 4096;
 
 pub use peekel_djvu::text::{Rect, normalise};
 

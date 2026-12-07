@@ -1,0 +1,106 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Length 997  >>
+stream
+/CIDInit /ProcSet findresource begin 12 dict begin begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /Adobe-Identity-UCS def /CMapType 2 def
+1 begincodespacerange <0000> <FFFF> endcodespacerange
+48 beginbfchar
+<0100> <0041>
+<0101> <0042>
+<0102> <0043>
+<0103> <0044>
+<0104> <0045>
+<0105> <0046>
+<0106> <0047>
+<0107> <0048>
+<0108> <0049>
+<0109> <004A>
+<010A> <004B>
+<010B> <004C>
+<010C> <004D>
+<010D> <004E>
+<010E> <004F>
+<010F> <0050>
+<0120> <0410>
+<0121> <0411>
+<0122> <0412>
+<0123> <0413>
+<0124> <0414>
+<0125> <0415>
+<0126> <0416>
+<0127> <0417>
+<0128> <0418>
+<0129> <0419>
+<012A> <041A>
+<012B> <041B>
+<012C> <041C>
+<012D> <041D>
+<012E> <041E>
+<012F> <041F>
+<0140> <0104>
+<0141> <0118>
+<0142> <0143>
+<0143> <015A>
+<0144> <0179>
+<0145> <017B>
+<0146> <0105>
+<0147> <0119>
+<0148> <0144>
+<0149> <015B>
+<014A> <017A>
+<014B> <017C>
+<014C> <011A>
+<014D> <0158>
+<014E> <011B>
+<014F> <0159>
+endbfchar
+endcmap CMapName currentdict /CMap defineresource pop end end
+
+endstream
+endobj
+2 0 obj
+<< /Type /FontDescriptor /FontName /TimesNewRoman,Bold /Flags 32 /FontBBox [-558 -307 2000 1026] /ItalicAngle 0 /Ascent 677 /Descent -216 /CapHeight 666 /StemV 87 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /CIDFontType2 /BaseFont /TimesNewRoman,Bold /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 700 /FontDescriptor 2 0 R >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type0 /BaseFont /TimesNewRoman,Bold /Encoding /Identity-H /DescendantFonts [3 0 R] /ToUnicode 1 0 R >>
+endobj
+5 0 obj
+<< /Length 286  >>
+stream
+BT /F1 20 Tf 20 140 Td <0100010101020103010401050106010701080109010A010B010C010D010E010F> Tj ET
+BT /F1 20 Tf 20 85 Td <0120012101220123012401250126012701280129012A012B012C012D012E012F> Tj ET
+BT /F1 20 Tf 20 30 Td <0140014101420143014401450146014701480149014A014B014C014D014E014F> Tj ET
+
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 7 0 R /MediaBox [0 0 340 180] /Contents 5 0 R /Resources << /Font << /F1 4 0 R >> >> >>
+endobj
+7 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+8 0 obj
+<< /Type /Catalog /Pages 7 0 R >>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000001064 00000 n 
+0000001245 00000 n 
+0000001435 00000 n 
+0000001578 00000 n 
+0000001916 00000 n 
+0000002042 00000 n 
+0000002099 00000 n 
+trailer
+<< /Size 9 /Root 8 0 R >>
+startxref
+2148
+%%EOF

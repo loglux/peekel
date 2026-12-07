@@ -109,6 +109,303 @@ pub fn words_between(
     Ok(between(&words, units, size, from, to))
 }
 
+/// The version of the way words are counted ([`Anchor`]): raised whenever a change of the core moves the numbers of words (of a book
+/// whose text flows, or of a PDF's or a DjVu's text layer), so that an app keeping anchors knows to find them again by their quote
+/// ([`text_of`]). `docs/internal/selection.md`.
+pub const COUNT_VERSION: u32 = 1;
+
+/// Where a word is, so that it is found again at any page shape and text size (`docs/internal/selection.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Anchor {
+    /// A book whose text flows (FB2, EPUB, HTML, Word): the number of the word in the book's count (the count a page's place is in).
+    Flow { word: usize },
+    /// A PDF or a DjVu: the page (from 0) and the number of the word in its text layer.
+    Fixed { page: usize, word: usize },
+}
+
+impl Anchor {
+    /// The anchor's order in its book.
+    fn key(self) -> (usize, usize) {
+        match self {
+            Anchor::Flow { word } => (0, word),
+            Anchor::Fixed { page, word } => (page, word),
+        }
+    }
+
+    fn flows(self) -> bool {
+        matches!(self, Anchor::Flow { .. })
+    }
+}
+
+/// A run of whole words, from one to another (both in it): a selection, a highlight, a note's words, a bookmark on a word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stretch {
+    pub from: Anchor,
+    pub to: Anchor,
+}
+
+impl Stretch {
+    /// The stretch from `a` to `b` in the book's order, whichever comes first; `None` for anchors of two kinds.
+    pub fn of(a: Anchor, b: Anchor) -> Option<Stretch> {
+        if a.flows() != b.flows() {
+            return None;
+        }
+        Some(if a.key() <= b.key() {
+            Stretch { from: a, to: b }
+        } else {
+            Stretch { from: b, to: a }
+        })
+    }
+
+    fn holds(&self, anchor: Anchor) -> bool {
+        anchor.flows() == self.from.flows() && (self.from.key()..=self.to.key()).contains(&anchor.key())
+    }
+}
+
+/// The words of a page, the anchor of each (`None` for one with no number: a header drawn again, the bar of a row set as a line),
+/// and the size of the page they are counted in.
+type Anchored = (Vec<Word>, Vec<Option<Anchor>>, (u32, u32));
+
+fn anchored(path: &Path, page: usize) -> Result<Option<Anchored>, DecodeError> {
+    if let Some(laid) = laid(path)? {
+        let index = page.min(laid.pages.len().saturating_sub(1));
+        return Ok(laid.pages.get(index).map(|p| {
+            let anchors = p.numbers.iter().map(|n| n.map(|word| Anchor::Flow { word })).collect();
+            (p.words.clone(), anchors, laid.units())
+        }));
+    }
+    Ok(page_words(path, page)?.map(|(words, units)| {
+        let anchors = (0..words.len())
+            .map(|word| Some(Anchor::Fixed { page, word }))
+            .collect();
+        (words, anchors, units)
+    }))
+}
+
+/// As [`word_at`], the word at (`x`, `y`) of page `page` drawn at `size`, as an anchor, with its box in those pixels: where a long
+/// press starts a stretch. `None` as [`word_at`] gives it, and for a word with no number.
+pub fn anchor_at(
+    path: &Path,
+    page: usize,
+    size: (u32, u32),
+    x: u32,
+    y: u32,
+) -> Result<Option<(Anchor, PageBox)>, DecodeError> {
+    let Some((words, anchors, units)) = anchored(path, page)? else {
+        return Ok(None);
+    };
+    Ok(nearest_index(&words, units, size, (x, y), true).and_then(|i| {
+        let anchor = (*anchors.get(i)?)?;
+        Some((anchor, box_of(words.get(i)?.rect, scales(units, size)?, size)))
+    }))
+}
+
+/// As [`words_between`], the words of page `page` from the one at `from` to the one at `to` (points of a picture of `size`), as a
+/// stretch: what a finger drawn over a passage picks. `None` as [`words_between`] gives it.
+pub fn stretch_between(
+    path: &Path,
+    page: usize,
+    size: (u32, u32),
+    from: (u32, u32),
+    to: (u32, u32),
+) -> Result<Option<Stretch>, DecodeError> {
+    let Some((words, anchors, units)) = anchored(path, page)? else {
+        return Ok(None);
+    };
+    Ok(between_anchors(&words, &anchors, units, size, from, to))
+}
+
+/// [`stretch_between`] over the words of a page and their anchors.
+fn between_anchors(
+    words: &[Word],
+    anchors: &[Option<Anchor>],
+    units: (u32, u32),
+    size: (u32, u32),
+    from: (u32, u32),
+    to: (u32, u32),
+) -> Option<Stretch> {
+    let a = nearest_index(words, units, size, from, true)?;
+    let b = nearest_index(words, units, size, to, false)?;
+    let (a, b) = (a.min(b), a.max(b));
+    // the first and the last word between them with a number
+    let mut numbered = anchors.get(a..=b)?.iter().flatten();
+    let first = *numbered.next()?;
+    let last = numbered.last().copied().unwrap_or(first);
+    Stretch::of(first, last)
+}
+
+/// The boxes of the words of `stretch` on page `page` drawn at `size`, in its pixels, to paint a selection or a highlight: words that
+/// stand beside each other on a line are one box with the spaces between them, not across a gap wider than the line is high (the
+/// next cell of a table, the next column). Empty for a page the stretch is not on.
+pub fn boxes(path: &Path, page: usize, size: (u32, u32), stretch: Stretch) -> Result<Vec<PageBox>, DecodeError> {
+    let Some((words, anchors, units)) = anchored(path, page)? else {
+        return Ok(Vec::new());
+    };
+    Ok(boxes_of(&words, &anchors, units, size, stretch))
+}
+
+/// [`boxes`] over the words of a page and their anchors.
+fn boxes_of(
+    words: &[Word],
+    anchors: &[Option<Anchor>],
+    units: (u32, u32),
+    size: (u32, u32),
+    stretch: Stretch,
+) -> Vec<PageBox> {
+    let Some(scale) = scales(units, size) else {
+        return Vec::new();
+    };
+    let mut rects: Vec<peekel_djvu::text::Rect> = Vec::new();
+    let mut last: Option<&Word> = None;
+    for (word, anchor) in words.iter().zip(anchors) {
+        if !anchor.is_some_and(|a| stretch.holds(a)) {
+            last = None;
+            continue;
+        }
+        let r = word.rect;
+        let joined =
+            last.is_some_and(|before| beside(before, word) && r.left - before.rect.right <= (r.bottom - r.top).max(1));
+        match rects.last_mut() {
+            Some(line) if joined => {
+                line.left = line.left.min(r.left);
+                line.top = line.top.min(r.top);
+                line.right = line.right.max(r.right);
+                line.bottom = line.bottom.max(r.bottom);
+            }
+            _ => rects.push(r),
+        }
+        last = Some(word);
+    }
+    rects.into_iter().map(|r| box_of(r, scale, size)).collect()
+}
+
+/// The first and the last page `stretch` is on now (from 0), at the page shape and text size set now: to go to a note. `None` for a
+/// stretch of the other kind of book, and for any other file.
+pub fn pages_of(path: &Path, stretch: Stretch) -> Result<Option<(usize, usize)>, DecodeError> {
+    match (stretch.from, stretch.to) {
+        (Anchor::Flow { word: from }, Anchor::Flow { word: to }) => {
+            Ok(laid(path)?.map(|laid| (crate::book::page_at(&laid, from), crate::book::page_at(&laid, to))))
+        }
+        (Anchor::Fixed { page: from, .. }, Anchor::Fixed { page: to, .. }) if laid(path)?.is_none() => {
+            Ok(Some((from, to)))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The text of `stretch`, with up to `around` words before it and after it: (before, the stretch's, after), in reading order, a word
+/// broken at a line's end whole: to copy, to share, and to keep as its quote, by which it is found again when the numbers moved. For a
+/// PDF or a DjVu the words around it are taken from its first and its last page only. `None` when the stretch has no words in this
+/// file.
+pub fn text_of(path: &Path, stretch: Stretch, around: usize) -> Result<Option<(String, String, String)>, DecodeError> {
+    if let (Anchor::Flow { word: from }, Anchor::Flow { word: to }) = (stretch.from, stretch.to) {
+        let Some(laid) = laid(path)? else {
+            return Ok(None);
+        };
+        let first = crate::book::page_at(&laid, from.saturating_sub(around));
+        let last = crate::book::page_at(&laid, to.saturating_add(around)).max(first);
+        let pages = laid.pages.get(first..=last).unwrap_or_default();
+        return Ok(flow_text(&crate::book::numbered_words(pages), from, to, around));
+    }
+    let (
+        Anchor::Fixed {
+            page: from_page,
+            word: from,
+        },
+        Anchor::Fixed {
+            page: to_page,
+            word: to,
+        },
+    ) = (stretch.from, stretch.to)
+    else {
+        return Ok(None);
+    };
+    if laid(path)?.is_some() {
+        return Ok(None);
+    }
+    let mut pages = Vec::new();
+    for page in from_page..=to_page {
+        let Some((words, _)) = page_words(path, page)? else {
+            return Ok(None);
+        };
+        pages.push(words);
+    }
+    Ok(fixed_text(&pages, from, to, around))
+}
+
+/// [`text_of`] for a book whose text flows, from its words by number (`book::numbered_words`).
+fn flow_text(words: &[(usize, String)], from: usize, to: usize, around: usize) -> Option<(String, String, String)> {
+    let part = |range: std::ops::Range<usize>| -> String {
+        words
+            .iter()
+            .filter(|(n, _)| range.contains(n))
+            .map(|(_, t)| t.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let inside = part(from..to.saturating_add(1));
+    if inside.is_empty() {
+        return None;
+    }
+    Some((
+        part(from.saturating_sub(around)..from),
+        inside,
+        part(to.saturating_add(1)..to.saturating_add(1).saturating_add(around)),
+    ))
+}
+
+/// [`text_of`] for a PDF or a DjVu: `pages` the words of the stretch's pages, from its first; `from` a word of the first, `to` of the
+/// last.
+fn fixed_text(pages: &[Vec<Word>], from: usize, to: usize, around: usize) -> Option<(String, String, String)> {
+    let last = pages.len().checked_sub(1)?;
+    let mut inside: Vec<Word> = Vec::new();
+    for (index, words) in pages.iter().enumerate() {
+        let start = if index == 0 { from } else { 0 };
+        let end = if index == last {
+            to.saturating_add(1)
+        } else {
+            words.len()
+        };
+        inside.extend(
+            words
+                .get(start..end.min(words.len()))
+                .unwrap_or_default()
+                .iter()
+                .cloned(),
+        );
+    }
+    if inside.is_empty() {
+        return None;
+    }
+    let first = pages.first()?;
+    let before = first
+        .get(from.saturating_sub(around)..from.min(first.len()))
+        .unwrap_or_default();
+    let end = pages.get(last)?;
+    let start = to.saturating_add(1).min(end.len());
+    let after = end
+        .get(start..start.saturating_add(around).min(end.len()))
+        .unwrap_or_default();
+    Some((phrase(before), phrase(&inside), phrase(after)))
+}
+
+/// Words of a fixed page as text: a line a line, joined as [`readable`] joins them (a word broken at a line's end whole).
+fn phrase(words: &[Word]) -> String {
+    let mut lines: Vec<Vec<&Word>> = Vec::new();
+    for word in words.iter().filter(|w| !w.text.trim().is_empty()) {
+        match lines.last_mut() {
+            Some(line) if line.last().is_some_and(|before| beside(before, word)) => line.push(word),
+            _ => lines.push(vec![word]),
+        }
+    }
+    let text = lines
+        .iter()
+        .map(|line| line.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    readable(&text, &[])
+}
+
 /// [`words_between`] over the words of a page counted in `units`.
 fn between(
     words: &[Word],
@@ -388,6 +685,102 @@ mod tests {
         );
         assert_eq!(at((110, 120), (190, 70)), None);
         assert_eq!(between(&words, (0, 0), (400, 200), (30, 30), (190, 70)), None);
+    }
+
+    #[test]
+    fn a_stretch_by_anchors_its_boxes_joined_on_a_line_and_its_text_with_words_around() {
+        // two lines of a page of 200 x 100, the second ending in a cell far to the right; the third word a header drawn again (no number)
+        let words = [
+            word("One", 10, 10, 40, 20),
+            word("two", 45, 10, 70, 20),
+            word("Key", 75, 10, 100, 20),
+            word("four", 10, 30, 40, 40),
+            word("five", 45, 30, 70, 40),
+            word("far", 150, 30, 180, 40),
+        ];
+        let anchors: Vec<Option<Anchor>> = [Some(10), Some(11), None, Some(12), Some(13), Some(14)]
+            .into_iter()
+            .map(|n| n.map(|word| Anchor::Flow { word }))
+            .collect();
+        let flow = |word| Anchor::Flow { word };
+        // drawn at twice its size; dragged backwards from "five" to "two"
+        let stretch =
+            between_anchors(&words, &anchors, (200, 100), (400, 200), (110, 70), (110, 30)).expect("a stretch");
+        assert_eq!(
+            stretch,
+            Stretch {
+                from: flow(11),
+                to: flow(13)
+            }
+        );
+        // "One two" one box, the header after it not in it; "four five" one box; "far", across a wide gap, one of its own
+        let all = Stretch::of(flow(10), flow(14)).expect("one kind");
+        let boxes = boxes_of(&words, &anchors, (200, 100), (400, 200), all);
+        assert_eq!(boxes.len(), 3, "{boxes:?}");
+        assert_eq!(
+            boxes[1],
+            PageBox {
+                x: 20,
+                y: 60,
+                width: 120,
+                height: 20
+            }
+        );
+        assert!(
+            boxes_of(
+                &words,
+                &anchors,
+                (200, 100),
+                (400, 200),
+                Stretch::of(flow(20), flow(30)).expect("one kind")
+            )
+            .is_empty()
+        );
+        // two kinds are no stretch; the order is the book's
+        assert_eq!(Stretch::of(flow(1), Anchor::Fixed { page: 0, word: 0 }), None);
+        let fixed = |page, word| Anchor::Fixed { page, word };
+        assert_eq!(
+            Stretch::of(fixed(3, 0), fixed(2, 9)),
+            Some(Stretch {
+                from: fixed(2, 9),
+                to: fixed(3, 0)
+            })
+        );
+        // the text of a flowing book's words by number, with words around
+        let numbered: Vec<(usize, String)> = (0..8).map(|n| (n, format!("w{n}"))).collect();
+        assert_eq!(
+            flow_text(&numbered, 3, 4, 2),
+            Some(("w1 w2".to_string(), "w3 w4".to_string(), "w5 w6".to_string()))
+        );
+        assert_eq!(
+            flow_text(&numbered, 0, 0, 5),
+            Some((String::new(), "w0".to_string(), "w1 w2 w3 w4 w5".to_string()))
+        );
+        assert_eq!(flow_text(&numbered, 20, 21, 2), None);
+    }
+
+    #[test]
+    fn the_text_of_a_stretch_over_two_fixed_pages_with_a_broken_word_whole() {
+        let one = vec![
+            word("The", 10, 10, 40, 20),
+            word("time", 45, 10, 70, 20),
+            word("trav-", 75, 10, 100, 20),
+        ];
+        let two = vec![
+            word("eller,", 10, 10, 40, 20),
+            word("said", 45, 10, 70, 20),
+            word("he.", 75, 10, 100, 20),
+        ];
+        let pages = vec![one, two];
+        assert_eq!(
+            fixed_text(&pages, 1, 0, 1),
+            Some(("The".to_string(), "time traveller,".to_string(), "said".to_string()))
+        );
+        assert_eq!(
+            fixed_text(&pages[..1], 0, 1, 3),
+            Some((String::new(), "The time".to_string(), "trav-".to_string()))
+        );
+        assert_eq!(fixed_text(&pages[..1], 9, 9, 1), None);
     }
 
     #[test]

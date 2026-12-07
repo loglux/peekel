@@ -10,3 +10,26 @@ outline.pdf  written by hand (a python script of the author's session, 4 Novembe
           four items: "Chapter 1" (a direct destination) with a child "Section 1.1" (a go-to action to a name in the name tree), a title in UTF-16BE
           (Russian) with a destination that is a name in the catalogue's `/Dests` dictionary, and a title in PDFDocEncoding (a bullet, the code 0x80) whose
           action is a remote go-to. `core/src/pdf_outline.rs` reads it. No licence question.
+
+features.pdf  written by tools/golden/make-test-pdfs.py (Python's standard library, 6 December 2026; the same bytes each time):
+          eleven pages of 300 x 200 points, one for each of vector paths, colour spaces and shadings, transparency, fonts and text modes,
+          clipping, images of four kinds (raw RGB, Flate gray, a 1-bit stencil, indexed), a page turned by /Rotate, a crop box,
+          pictures coded by RunLengthDecode with no end byte, and one blue written four ways (plain RGB and with an sRGB profile the
+          script writes itself, a fill and a picture), and (7 December 2026) small text and hairlines. core/tests/pdf_golden.rs draws them against core/tests/golden/pdf, each
+          picture looked at when it was made. No licence question.
+
+not-embedded.pdf  written by tools/golden/make-test-pdfs.py too (6 December 2026): one page of 300 x 180 points, three lines in a
+          TrueType font named TimesNewRoman that the file does not hold, its encoding naming Russian letters (Acyrillic...) at the
+          codes 192 on and Latvian and Polish ones (amacron, aogonek...) at 128 on, as a converter wrote a book: ABCDEFGHIJKLMNOP,
+          sixteen Russian letters, sixteen Latvian and Polish ones. core/src/pdf_fonts.rs's
+          test draws it. No licence question.
+
+not-embedded-times.pdf  written by tools/golden/make-test-pdfs.py too (7 December 2026): as not-embedded.pdf, but with the widths of
+          Times New Roman (read from Tinos 1.23, made to them) and words: "Hamburgefonstiv quick", a Russian sentence, Latvian and
+          Polish words; one page of 340 x 180 points. Made to set readers side by side on the line a book has (not-embedded.pdf
+          gives every letter the same width). core/src/pdf_fonts.rs's test draws it too. No licence question.
+
+not-embedded-mono.pdf  written by tools/golden/make-test-pdfs.py too (7 December 2026): one page of 340 x 180 points, a line of
+          code in each of Monaco, Menlo-Bold and Consolas, TrueType fonts the file does not hold, fixed-pitch by their descriptor,
+          every letter 600 wide; Consolas's encoding names Russian letters at 192 on, and its line ends with six of them.
+          core/src/pdf_fonts.rs's test sees what hayro asks the resolver for them. No licence question.

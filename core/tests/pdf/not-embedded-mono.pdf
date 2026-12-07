@@ -1,0 +1,56 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /FontDescriptor /FontName /Monaco /Flags 33 /FontBBox [-20 -300 620 900] /ItalicAngle 0 /Ascent 830 /Descent -300 /CapHeight 600 /StemV 80 >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /TrueType /BaseFont /Monaco /FirstChar 32 /LastChar 126 /Widths [600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600] /Encoding /WinAnsiEncoding /FontDescriptor 1 0 R >>
+endobj
+3 0 obj
+<< /Type /FontDescriptor /FontName /Menlo-Bold /Flags 33 /FontBBox [-20 -300 620 900] /ItalicAngle 0 /Ascent 830 /Descent -300 /CapHeight 600 /StemV 150 >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /TrueType /BaseFont /Menlo-Bold /FirstChar 32 /LastChar 126 /Widths [600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600] /Encoding /WinAnsiEncoding /FontDescriptor 3 0 R >>
+endobj
+5 0 obj
+<< /Type /FontDescriptor /FontName /Consolas /Flags 33 /FontBBox [-20 -300 620 900] /ItalicAngle 0 /Ascent 830 /Descent -300 /CapHeight 600 /StemV 80 >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /TrueType /BaseFont /Consolas /FirstChar 32 /LastChar 255 /Widths [600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600] /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [192 /Acyrillic /Becyrillic /Vecyrillic /Gecyrillic /Decyrillic /Iecyrillic /Zhecyrillic /Zecyrillic /Iicyrillic /Iishortcyrillic /Kacyrillic /Elcyrillic /Emcyrillic /Encyrillic /Ocyrillic /Pecyrillic /Ercyrillic /Escyrillic /Tecyrillic /Ucyrillic /Efcyrillic /Khacyrillic /Tsecyrillic /Checyrillic /Shacyrillic /Shchacyrillic /Hardsigncyrillic /Yericyrillic /Softsigncyrillic /Ereversedcyrillic /IUcyrillic /IAcyrillic] >> /FontDescriptor 5 0 R >>
+endobj
+7 0 obj
+<< /Length 209  >>
+stream
+BT /M0 16 Tf 10 130 Td (int main\(void\) { return 0; }) Tj ET
+BT /M1 16 Tf 10 80 Td (int main\(void\) { return 0; }) Tj ET
+BT /M2 16 Tf 10 30 Td (int main\(void\) { return 0; } \300\301\302\303\304\305) Tj ET
+
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 9 0 R /MediaBox [0 0 340 180] /Contents 7 0 R /Resources << /Font << /M0 2 0 R /M1 4 0 R /M2 6 0 R >> >> >>
+endobj
+9 0 obj
+<< /Type /Pages /Kids [8 0 R] /Count 1 >>
+endobj
+10 0 obj
+<< /Type /Catalog /Pages 9 0 R >>
+endobj
+xref
+0 11
+0000000000 65535 f 
+0000000015 00000 n 
+0000000181 00000 n 
+0000000718 00000 n 
+0000000889 00000 n 
+0000001430 00000 n 
+0000001598 00000 n 
+0000003123 00000 n 
+0000003384 00000 n 
+0000003530 00000 n 
+0000003587 00000 n 
+trailer
+<< /Size 11 /Root 10 0 R >>
+startxref
+3637
+%%EOF

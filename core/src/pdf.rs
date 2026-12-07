@@ -14,10 +14,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime};
 
-use hayro::hayro_interpret::InterpreterSettings;
+use hayro::hayro_interpret::util::TransformExt;
 use hayro::hayro_syntax::Pdf;
+use hayro::kurbo::Affine;
 use hayro::vello_cpu::color::palette::css::WHITE;
-use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
+use hayro::vello_cpu::{PixmapMut, RasterizerSettings, RenderContext, Resources, TargetInit};
+use hayro::{RenderCache, RenderSettings, render_into};
 use image::RgbaImage;
 
 use crate::decode::DecodeError;
@@ -295,6 +297,7 @@ fn forget_drawer(pdf: &Arc<Pdf>, pending: &Arc<AtomicUsize>) {
 /// The PDF in `path`, parsed: the one kept when it is that file, else read, parsed on a thread with a large stack (waited for at most
 /// `timeout`) and kept.
 fn kept_pdf(path: &Path, timeout: Duration) -> Result<Arc<Pdf>, DecodeError> {
+    edges();
     let meta = std::fs::metadata(path).map_err(unreadable)?;
     if meta.len() > MAX_BYTES {
         return Err(DecodeError::FileTooLarge(MAX_BYTES));
@@ -333,6 +336,34 @@ struct Kept {
 
 /// Only the last PDF is kept (a book being read); another file, or the same one changed, is read and parsed again.
 static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+
+/// The gamma of the edges of what a PDF draws (`vendor/vello_common/src/coverage.rs`, `docs/internal/pdf.md` "Text drawn lighter
+/// than Windows'"): the pixels a letter or a line covers in part made darker, so that a stem of 11 to 14 pixels that falls between
+/// two pixels is not two grey ones; a pixel covered 40 per cent is drawn 51 per cent, the inside of a shape and a picture as they
+/// are. 1.4: as dense as Windows' renderer draws Tinos at 11 to 16 pixels, chosen by the author on a book on the tablet (7 December
+/// 2026) over 1.0 and 1.6.
+pub const EDGE_GAMMA: f32 = 1.4;
+
+/// Sets [`EDGE_GAMMA`] once, before the first page of a PDF is drawn; [`set_edge_gamma`] may change it after.
+fn edges() {
+    static SET: std::sync::Once = std::sync::Once::new();
+    SET.call_once(|| vello_common::coverage::set_edge_gamma(EDGE_GAMMA));
+}
+
+/// The gamma of the edges from now on (1: as hayro draws them); the PDF kept is let go, so that its next page has it.
+pub fn set_edge_gamma(gamma: f32) {
+    edges();
+    vello_common::coverage::set_edge_gamma(gamma);
+    forget_kept();
+}
+
+/// The PDF kept let go, with its drawers and the fonts their caches hold, after the fonts are read again (`fontset::reload`): its next
+/// page is drawn with the fonts there are now. A page being drawn ends with the fonts it began with.
+pub(crate) fn forget_kept() {
+    if let Ok(mut kept) = KEPT.lock() {
+        *kept = None;
+    }
+}
 
 /// Runs `job` on a thread of its own with a large stack and waits for it at most `timeout`; a panic of the job, and a job
 /// that takes longer, are errors (the thread of a job that is given up is left to end by itself).
@@ -549,22 +580,108 @@ fn draw<'a>(
     let scale = scale_for(width, height).ok_or_else(|| unreadable("the page of the PDF has no usable size"))?;
     // the short side stays at least a pixel
     let scale = (scale * factor).max(1.0 / width.min(height));
-    let pixmap = render(
+    // as `hayro::render` draws it (the same size and transform), its pixels made straight into the picture's own buffer
+    let mut ctx = RenderContext::new((width * scale) as u16, (height * scale) as u16);
+    let transform =
+        Affine::scale_non_uniform(f64::from(scale), f64::from(scale)) * page.initial_transform(true).to_kurbo();
+    render_into(
         page,
         cache,
-        &InterpreterSettings::default(),
+        &crate::pdf_fonts::settings(),
         &RenderSettings::default(),
-        &PixmapSettings {
-            x_scale: scale,
-            y_scale: scale,
-            bg_color: WHITE,
-        },
+        &mut ctx,
+        transform,
     );
-    let (w, h) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
-    // the page is drawn on white, so the pixels are opaque and premultiplied is the same as straight
-    RgbaImage::from_raw(w, h, pixmap.data_as_u8_slice().to_vec())
+    ctx.flush();
+    on_white(&ctx)
         .map(|image| (image, count))
         .ok_or_else(|| unreadable("the page was not drawn"))
+}
+
+/// The scene of `ctx` rasterized on white into a picture of its size, the pixels made straight into the picture's own buffer: the
+/// picture is the only copy of them (drawn into a pixmap and copied out, a page took twice its size at once). `None` when the
+/// buffer cannot be made (it always can: the size is the scene's).
+fn on_white(ctx: &RenderContext) -> Option<RgbaImage> {
+    let (w, h) = (ctx.width(), ctx.height());
+    let mut rgba = vec![0u8; usize::from(w) * usize::from(h) * 4];
+    let target = PixmapMut::new(w, h, &mut rgba)?;
+    ctx.render_with(
+        target,
+        &mut Resources::default(),
+        RasterizerSettings {
+            target_init: TargetInit::Clear(WHITE),
+            ..Default::default()
+        },
+    );
+    // drawn on white: opaque, so premultiplied is the same as straight
+    RgbaImage::from_raw(u32::from(w), u32::from(h), rgba)
+}
+
+/// The part `part` of page `page` (in the pixels of the page as [`render_page`] draws it; a number past the end is the last page)
+/// drawn alone, exactly `width` × `height` pixels, each side scaled on its own, and how many pages the PDF has. Only the part is
+/// drawn, at the size asked for, smaller or larger than the page is drawn: a place under a reader's loupe is drawn sharp at four
+/// times, without the whole page at that size. Neither side is longer than `MAX_SIDE`, nor the part made more than `MOST_LARGER`
+/// times larger than [`render_page`] draws it (`TooLarge`).
+pub fn render_part(
+    path: &Path,
+    page: usize,
+    part: crate::content::PageBox,
+    width: u32,
+    height: u32,
+) -> Result<(RgbaImage, usize), DecodeError> {
+    with_drawer(path, TIMEOUT, move |pdf, cache| {
+        draw_part(pdf, cache, page, part, width, height)
+    })
+}
+
+/// How many times larger than [`render_page`] draws it a part of a page may be drawn ([`render_part`]): a loupe of four times on a
+/// page shown larger than it is drawn, on a large screen.
+const MOST_LARGER: f32 = 16.0;
+
+/// [`render_part`] on the drawer's thread.
+fn draw_part<'a>(
+    pdf: &'a Pdf,
+    cache: &RenderCache<'a>,
+    number: usize,
+    part: crate::content::PageBox,
+    width: u32,
+    height: u32,
+) -> Result<(RgbaImage, usize), DecodeError> {
+    let pages = pdf.pages();
+    let count = pages.len();
+    let page = pages
+        .get(number.min(count.saturating_sub(1)))
+        .ok_or_else(|| unreadable("the PDF has no pages"))?;
+    let (page_w, page_h) = page.render_dimensions();
+    let scale = scale_for(page_w, page_h).ok_or_else(|| unreadable("the page of the PDF has no usable size"))?;
+    let (width, height) = (width.max(1), height.max(1));
+    let (x_larger, y_larger) = (
+        width as f32 / part.width.max(1) as f32,
+        height as f32 / part.height.max(1) as f32,
+    );
+    if width as f32 > MAX_SIDE || height as f32 > MAX_SIDE || x_larger > MOST_LARGER || y_larger > MOST_LARGER {
+        return Err(DecodeError::TooLarge);
+    }
+    // the page's points to the pixels of the page as `render_page` draws it, those to the part's, the part's corner to (0, 0)
+    let transform = Affine::translate((
+        -f64::from(part.x) * f64::from(x_larger),
+        -f64::from(part.y) * f64::from(y_larger),
+    )) * Affine::scale_non_uniform(f64::from(scale * x_larger), f64::from(scale * y_larger))
+        * page.initial_transform(true).to_kurbo();
+    // both sides are within `MAX_SIDE`, so within a u16
+    let mut ctx = RenderContext::new(width as u16, height as u16);
+    render_into(
+        page,
+        cache,
+        &crate::pdf_fonts::settings(),
+        &RenderSettings::default(),
+        &mut ctx,
+        transform,
+    );
+    ctx.flush();
+    on_white(&ctx)
+        .map(|image| (image, count))
+        .ok_or_else(|| unreadable("the part of the page was not drawn"))
 }
 
 #[cfg(test)]
