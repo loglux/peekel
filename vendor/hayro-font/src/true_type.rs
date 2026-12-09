@@ -35,7 +35,8 @@ impl TrueTypeFont {
         }
 
         let fallback = || {
-            let fallback_query = FallbackFontQuery::new(dict);
+            let descriptor = dict.get::<Dict<'_>>(FONT_DESC).unwrap_or_default();
+            let fallback_query = FallbackFontQuery::new(dict, &descriptor);
             let standard_font = fallback_query.pick_standard_font();
 
             Some(Self {
@@ -101,7 +102,6 @@ impl TrueTypeFont {
     pub(crate) fn is_italic(&self) -> bool {
         match &self.kind {
             Kind::Embedded(e) => {
-                // Check PDF font flags first
                 if let Some(flags) = &e.font_flags
                     && flags.contains(FontFlags::ITALIC)
                 {
@@ -126,7 +126,6 @@ impl TrueTypeFont {
     pub(crate) fn is_monospace(&self) -> bool {
         match &self.kind {
             Kind::Embedded(e) => {
-                // Check PDF font flags first
                 if let Some(flags) = &e.font_flags
                     && flags.contains(FontFlags::FIXED_PITCH)
                 {
@@ -160,16 +159,9 @@ impl TrueTypeFont {
         }
 
         match &self.kind {
-            Kind::Embedded(e) => e
-                .code_to_name(code as u8)
-                .and_then(|name| glyph_name_to_unicode(name, e.is_zapf_dingbats)),
+            Kind::Embedded(e) => e.char_code_to_unicode(code as u8),
             Kind::Standard(s) => s.char_code_to_unicode(code as u8),
         }
-
-        // TODO: The test PDFs below fail (but mutool can render them correctly).
-        // There is likely some other strategy that requires processing the font tables
-        // tests/pdfs/custom/font_truetype_7.pdf
-        // tests/pdfs/custom/font_truetype_6.pdf
     }
 }
 
@@ -188,7 +180,6 @@ struct EmbeddedKind {
     encoding: Encoding,
     differences: FxHashMap<u8, String>,
     code_to_glyph: Box<[GlyphId; 256]>,
-    /// PostScript name from the PDF.
     postscript_name: Option<String>,
     is_zapf_dingbats: bool,
 }
@@ -246,13 +237,28 @@ impl EmbeddedKind {
             .get(&code)
             .map(|s| s.as_str())
             .or_else(|| self.encoding.map_code(code))
-            // See PDFJS-6410 - PDF has no base encoding, so let's fallback to
-            // standard here.
+            // Fall back to StandardEncoding when there is no base encoding (PDFJS-6410).
             .or_else(|| standard::get(code))
     }
 
     fn map_code(&self, code: u8) -> GlyphId {
         self.code_to_glyph[code as usize]
+    }
+
+    fn char_code_to_unicode(&self, code: u8) -> Option<BfString> {
+        // Symbolic fonts select glyphs by code, so the encoding's names need not match the glyph.
+        if matches!(self.encoding, Encoding::BuiltIn)
+            && !self.is_non_symbolic()
+            && let Some(unicode) = self
+                .base_font
+                .glyph_name(self.map_code(code))
+                .and_then(|name| glyph_name_to_unicode(&name, self.is_zapf_dingbats))
+        {
+            return Some(unicode);
+        }
+
+        self.code_to_name(code)
+            .and_then(|name| glyph_name_to_unicode(name, self.is_zapf_dingbats))
     }
 
     fn lookup_glyph(&self, code: u8, subtables: &[CmapSubtable<'_>]) -> GlyphId {

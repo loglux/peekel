@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.92"
 name = "hayro"
-version = "0.9.0"
+version = "0.10.0"
 authors = ["Laurenz Stampfl <laurenz.stampfl@gmail.com>"]
 build = false
 autolib = false
@@ -54,12 +54,7 @@ features = ["bytemuck_derive"]
 version = "1.0.0"
 
 [dependencies.hayro-interpret]
-version = "0.9.0"
-default-features = false
-
-[dependencies.image]
-version = "0.25"
-features = ["png"]
+version = "0.10.0"
 default-features = false
 
 [dependencies.kurbo]
@@ -79,10 +74,10 @@ version = "2"
 
 # PEEKEL: the curve over the edges of a glyph cached (src/glyph_cache.rs); the vello_common vello_cpu takes
 [dependencies.vello_common]
-version = "0.3"
+version = "0.4"
 
 [dependencies.vello_cpu]
-version = "0.3"
+version = "0.4"
 features = [
     "std",
     "png",

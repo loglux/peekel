@@ -7,7 +7,10 @@
 //! a `PSMT` left aside), then its free analogue of the same widths (`fontset`: Liberation Serif for Times New Roman), then a family of
 //! its kind (monospace, serif or sans serif), of the weight and slant asked; the standard font when none is found. When the standard
 //! font has every letter the file uses, hayro asks by the name only (`named_only`): the font named or its analogue, of the style
-//! asked, or none (the standard font is kept). The fonts are those
+//! asked, or none (the standard font is kept). A standard font itself (Times-Bold, or `TimesNewRoman,Bold` taken for it) is
+//! answered with one of its very widths and more letters (`standard`: Times New Roman, Arial, Courier New, or their analogues;
+//! hayro's own when none is installed), so that a composite font named as a standard one keeps its Russian, Polish and Czech
+//! letters (pdf.js's `issue5244.pdf`). The fonts are those
 //! the core reads for any text (`svg::fonts`: the user's own folders, the program's, the system's; on Android the folders the reader
 //! gives). The widths of the file are kept: each letter of the font found is fitted to them.
 
@@ -15,7 +18,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use hayro::hayro_interpret::InterpreterSettings;
-use hayro::hayro_interpret::font::{FallbackFontQuery, FontData, FontQuery};
+use hayro::hayro_interpret::font::{FallbackFontQuery, FontData, FontQuery, StandardFont};
+use hayro::hayro_interpret::hayro_cmap::CidFamily;
 use resvg::usvg::fontdb;
 
 /// The settings every page of a PDF is drawn and read with: hayro's own, with the fonts found as above.
@@ -28,9 +32,68 @@ pub(crate) fn settings() -> InterpreterSettings {
 
 fn resolve(query: &FontQuery) -> Option<(FontData, u32)> {
     match query {
-        FontQuery::Standard(font) => Some(font.get_font_data()),
+        FontQuery::Standard(font) => standard(*font).or_else(|| Some(font.get_font_data())),
         FontQuery::Fallback(wanted) => find(wanted).or_else(|| Some(wanted.pick_standard_font().get_font_data())),
     }
+}
+
+/// A font of the very widths of the standard font `font` and more letters than hayro's own (Latin only): Times New Roman, Arial,
+/// Courier New, as installed, or their free analogues (Liberation, then Tinos, Arimo, Cousine, which Android fetches), of its weight
+/// and slant. Symbol and ZapfDingbats keep hayro's own (their letters are not those of a text font); none found: hayro's own.
+fn standard(font: StandardFont) -> Option<(FontData, u32)> {
+    if OWN_STANDARD.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    let family = match font {
+        StandardFont::TimesRoman
+        | StandardFont::TimesBold
+        | StandardFont::TimesItalic
+        | StandardFont::TimesBoldItalic => "Times New Roman",
+        StandardFont::Helvetica
+        | StandardFont::HelveticaBold
+        | StandardFont::HelveticaOblique
+        | StandardFont::HelveticaBoldOblique => "Arial",
+        StandardFont::Courier
+        | StandardFont::CourierBold
+        | StandardFont::CourierOblique
+        | StandardFont::CourierBoldOblique => "Courier New",
+        StandardFont::Symbol | StandardFont::ZapfDingBats => return None,
+    };
+    let name = font.postscript_name();
+    let bold = name.contains("Bold");
+    let italic = name.contains("Italic") || name.contains("Oblique");
+    let db = crate::svg::fonts();
+    let names: Vec<&str> = std::iter::once(family)
+        .chain(crate::fontset::analogues(family).iter().copied())
+        .collect();
+    let list: Vec<fontdb::Family<'_>> = names.iter().map(|f| fontdb::Family::Name(f)).collect();
+    let id = db.query(&fontdb::Query {
+        families: &list,
+        weight: if bold {
+            fontdb::Weight::BOLD
+        } else {
+            fontdb::Weight::NORMAL
+        },
+        stretch: fontdb::Stretch::Normal,
+        style: if italic {
+            fontdb::Style::Italic
+        } else {
+            fontdb::Style::Normal
+        },
+    })?;
+    // of the very style: a plain face is not taken for a bold or italic one hayro's own font has
+    let face = db.face(id)?;
+    if bold != (face.weight.0 >= 600) || italic == (face.style == fontdb::Style::Normal) {
+        return None;
+    }
+    load(&db, id)
+}
+
+/// hayro's own standard fonts only (`pdf::set_own_standard_fonts`).
+static OWN_STANDARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn set_own_standard_fonts(own: bool) {
+    OWN_STANDARD.store(own, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// A name as compared: its letters and digits only, small, without the `PS` and `MT` some writers add (`TimesNewRomanPSMT`).
@@ -103,12 +166,93 @@ pub(crate) fn forget() {
     }
 }
 
+/// The families that hold the letters of a CJK character collection, serif ones (Mincho, Song, Ming, Batang) then sans serif ones
+/// (Gothic, Hei), as Windows and Android name them; and a letter each must have.
+fn cjk_families(family: &CidFamily) -> Option<(&'static [&'static str], &'static [&'static str], char)> {
+    Some(match family {
+        CidFamily::AdobeJapan1 => (
+            &["Yu Mincho", "MS Mincho", "Noto Serif CJK JP", "Source Han Serif JP"],
+            &[
+                "Yu Gothic",
+                "MS Gothic",
+                "Meiryo",
+                "Noto Sans CJK JP",
+                "Source Han Sans JP",
+            ],
+            'あ',
+        ),
+        CidFamily::AdobeGB1 => (
+            &["SimSun", "NSimSun", "Noto Serif CJK SC", "Source Han Serif SC"],
+            &[
+                "Microsoft YaHei",
+                "SimHei",
+                "DengXian",
+                "Noto Sans CJK SC",
+                "Source Han Sans SC",
+            ],
+            '国',
+        ),
+        CidFamily::AdobeCNS1 => (
+            &["PMingLiU", "MingLiU", "Noto Serif CJK TC", "Source Han Serif TC"],
+            &["Microsoft JhengHei", "Noto Sans CJK TC", "Source Han Sans TC"],
+            '國',
+        ),
+        CidFamily::AdobeKorea1 => (
+            &["Batang", "Noto Serif CJK KR", "Source Han Serif KR"],
+            &["Malgun Gothic", "Gulim", "Noto Sans CJK KR", "Source Han Sans KR"],
+            '한',
+        ),
+        _ => return None,
+    })
+}
+
+/// An installed font for a CJK font the file does not hold (`perf_text_cjk_nonembedded.pdf`, `issue13343.pdf` of pdf.js's test
+/// files: drawn with a Latin font, the page was other glyphs): of its language and kind, else of its language; one that has a
+/// letter of the language.
+fn cjk(db: &fontdb::Database, wanted: &FallbackFontQuery) -> Option<fontdb::ID> {
+    let family = &wanted.character_collection.as_ref()?.family;
+    cjk_of(db, family, wanted.is_serif, wanted.is_bold)
+}
+
+/// An installed font that has the letters of the CJK character collection `family`, serif or not, bold or not as asked if there is.
+fn cjk_of(db: &fontdb::Database, family: &CidFamily, is_serif: bool, is_bold: bool) -> Option<fontdb::ID> {
+    let (serif, sans, letter) = cjk_families(family)?;
+    let (first, then) = if is_serif { (serif, sans) } else { (sans, serif) };
+    let weight = if is_bold {
+        fontdb::Weight::BOLD
+    } else {
+        fontdb::Weight::NORMAL
+    };
+    first.iter().chain(then).find_map(|family| {
+        let id = db.query(&fontdb::Query {
+            families: &[fontdb::Family::Name(family)],
+            weight,
+            stretch: fontdb::Stretch::Normal,
+            style: fontdb::Style::Normal,
+        })?;
+        let has = db
+            .with_face_data(id, |data, index| {
+                use skrifa::MetadataProvider;
+                skrifa::FontRef::from_index(data, index).is_ok_and(|font| font.charmap().map(letter).is_some())
+            })
+            .unwrap_or(false);
+        has.then_some(id)
+    })
+}
+
 fn find(wanted: &FallbackFontQuery) -> Option<(FontData, u32)> {
     let db = crate::svg::fonts();
     let named = families(&db, wanted);
     // the standard font has every letter: the font named or its analogue only, not one of its kind
     if wanted.named_only && named.is_empty() {
         return None;
+    }
+    // a Chinese, Japanese or Korean font not installed: one of its language, which has its letters (a font of its kind has none)
+    if named.is_empty()
+        && !wanted.named_only
+        && let Some(id) = cjk(&db, wanted)
+    {
+        return load(&db, id);
     }
     let mut list: Vec<fontdb::Family<'_>> = named.iter().map(|f| fontdb::Family::Name(f)).collect();
     if !wanted.named_only {
@@ -144,6 +288,11 @@ fn find(wanted: &FallbackFontQuery) -> Option<(FontData, u32)> {
             return None;
         }
     }
+    load(&db, id)
+}
+
+/// The face `id` of `db`, read once (`kept`).
+fn load(db: &fontdb::Database, id: fontdb::ID) -> Option<(FontData, u32)> {
     if let Ok(kept) = kept().lock()
         && let Some(font) = kept.get(&id)
     {
@@ -254,7 +403,11 @@ mod tests {
                         wanted.named_only,
                     ));
                 }
-                resolve(query)
+                // hayro's own standard fonts (Latin only), whatever is installed: what hayro asks depends on the letters they lack
+                match query {
+                    FontQuery::Standard(font) => Some(font.get_font_data()),
+                    FontQuery::Fallback(_) => resolve(query),
+                }
             }),
             ..InterpreterSettings::default()
         };
@@ -314,24 +467,133 @@ mod tests {
     }
 
     #[test]
-    fn a_composite_font_not_in_the_file_named_as_a_standard_one_is_asked_for() {
-        // `TimesNewRoman,Bold` in a Type0 font: hayro drew it with the standard Times-Bold, which has Latin letters only, and never
-        // asked; now it asks as for any other font not in the file, serif and bold as Times-Bold is, any font of its kind
-        let asked = asked("not-embedded-cid.pdf");
-        let found = asked
-            .iter()
-            .find(|q| q.0.as_deref() == Some("TimesNewRoman,Bold"))
-            .unwrap_or_else(|| panic!("TimesNewRoman,Bold asked of the resolver: {asked:?}"));
-        let (_, font_name, fixed, serif, bold, named_only) = found.clone();
-        assert_eq!(
-            font_name.as_deref(),
-            Some("TimesNewRoman,Bold"),
-            "the descendant font's descriptor read"
+    #[allow(clippy::expect_used)] // a font that cannot be read should stop the test at once
+    #[allow(clippy::print_stderr)] // a machine with none of the fonts says so, rather than pass in silence
+    fn a_standard_font_is_one_of_its_very_widths_with_more_letters() {
+        // hayro's own standard fonts have Latin letters only: a composite font not in the file named `TimesNewRoman,Bold`, which
+        // hayro draws with Times-Bold and asks nothing more, lost its Russian, Polish and Czech letters (pdf.js's `issue5244.pdf`)
+        use skrifa::MetadataProvider;
+        for font in [
+            StandardFont::TimesBold,
+            StandardFont::Helvetica,
+            StandardFont::CourierOblique,
+        ] {
+            let Some((data, index)) = standard(font) else {
+                eprintln!("{font:?}: none of its very widths on this machine: hayro's own is kept");
+                continue;
+            };
+            let face = skrifa::FontRef::from_index((*data).as_ref(), index).expect("the font read");
+            let has = |c: char| face.charmap().map(c).is_some();
+            assert!(
+                has('Б') && has('ł') && has('ř'),
+                "{font:?}: Russian, Polish, Czech letters"
+            );
+            let attributes = face.attributes();
+            assert_eq!(
+                attributes.weight.value() >= 600.0,
+                font.postscript_name().contains("Bold"),
+                "{font:?}: its weight"
+            );
+            assert_eq!(
+                attributes.style != skrifa::attribute::Style::Normal,
+                font.postscript_name().contains("Oblique"),
+                "{font:?}: its slant"
+            );
+        }
+        // Symbol and ZapfDingbats keep hayro's own
+        assert!(standard(StandardFont::Symbol).is_none() && standard(StandardFont::ZapfDingBats).is_none());
+    }
+
+    #[test]
+    #[allow(clippy::expect_used)] // a test that cannot read its fixture should stop at once
+    #[allow(clippy::print_stderr)] // a machine with no font of the language says so, rather than pass in silence
+    fn a_chinese_or_japanese_font_not_in_the_file_is_one_of_its_language() {
+        // Japanese, Simplified and Traditional Chinese and Korean fonts not in the file (Ryumin-Light, STSong-Light, MSung-Light,
+        // HYSMyeongJo-Medium): hayro asks with the character collection, and the
+        // core answered with a Latin font, the page other glyphs; now with an installed font that has the line's letters
+        type Given = Vec<(CidFamily, Option<(FontData, u32)>)>;
+        let given: Arc<Mutex<Given>> = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&given);
+        let settings = InterpreterSettings {
+            font_resolver: Arc::new(move |query: &FontQuery| {
+                let font = resolve(query);
+                if let FontQuery::Fallback(wanted) = query
+                    && let Some(cc) = &wanted.character_collection
+                    && let Ok(mut seen) = seen.lock()
+                {
+                    seen.push((cc.family.clone(), font.clone()));
+                }
+                font
+            }),
+            ..InterpreterSettings::default()
+        };
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pdf/not-embedded-cjk.pdf");
+        let pdf =
+            hayro::hayro_syntax::Pdf::new(Arc::new(std::fs::read(path).expect("the fixture read"))).expect("parsed");
+        let pages = pdf.pages();
+        let _ = hayro::render(
+            pages.first().expect("a page"),
+            &hayro::RenderCache::new(),
+            &settings,
+            &hayro::RenderSettings::default(),
+            &hayro::PixmapSettings::default(),
         );
-        assert!(
-            serif && bold && !fixed && !named_only,
-            "serif and bold, any font of its kind: {found:?}"
-        );
+        let given = given.lock().expect("the queries").clone();
+        for (family, line) in [
+            (CidFamily::AdobeJapan1, "日本語の文字"),
+            (CidFamily::AdobeGB1, "中文字体测试"),
+            (CidFamily::AdobeCNS1, "繁體中文字型"),
+            (CidFamily::AdobeKorea1, "한국어글꼴"),
+        ] {
+            let (_, font) = given
+                .iter()
+                .find(|(f, _)| *f == family)
+                .unwrap_or_else(|| panic!("{family:?} asked of the resolver: {given:?}", given = given.len()));
+            if cjk_of(&crate::svg::fonts(), &family, false, false).is_none() {
+                eprintln!("{family:?}: no font of the language on this machine: the test has nothing to see");
+                continue;
+            }
+            let (data, index) = font.clone().expect("a font given");
+            use skrifa::MetadataProvider;
+            let face = skrifa::FontRef::from_index((*data).as_ref(), index).expect("the font read");
+            for c in line.chars() {
+                assert!(face.charmap().map(c).is_some(), "{family:?}: {c} in the font given");
+            }
+        }
+    }
+
+    #[test]
+    #[allow(clippy::expect_used)] // a test that cannot read its fixture should stop at once
+    #[allow(clippy::print_stderr)] // a machine with no Japanese font says so, rather than pass in silence
+    fn vertical_japanese_in_a_font_not_in_the_file_takes_the_vertical_forms() {
+        // あ〜あーあ in one column (UniJIS-UCS2-V): the wave dash and the long vowel mark were drawn in their horizontal forms,
+        // lying across the column; the font's vertical forms (`vert`) stand along it
+        if cjk_of(&crate::svg::fonts(), &CidFamily::AdobeJapan1, false, false).is_none() {
+            eprintln!("no Japanese font on this machine: the test has nothing to see");
+            return;
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pdf/not-embedded-vertical.pdf");
+        let (page, _) = crate::pdf::render_page_scaled(&path, 0, 4.0).expect("the page drawn");
+        let scale = page.width() as f64 / 100.0;
+        // the width and the height, in points, of the ink within glyph `i`'s em square (x 30 to 70, y 200 - 40 i to 240 - 40 i)
+        let ink = |i: f64| {
+            let (x0, x1) = ((30.0 * scale) as u32, (70.0 * scale) as u32);
+            let (top, bottom) = (((20.0 + 40.0 * i) * scale) as u32, ((60.0 + 40.0 * i) * scale) as u32);
+            let (mut left, mut right, mut up, mut down) = (u32::MAX, 0, u32::MAX, 0);
+            for y in top..bottom.min(page.height()) {
+                for x in x0..x1.min(page.width()) {
+                    if page.get_pixel(x, y).0[0] < 128 {
+                        (left, right, up, down) = (left.min(x), right.max(x), up.min(y), down.max(y));
+                    }
+                }
+            }
+            assert!(left <= right, "glyph {i}: drawn");
+            (f64::from(right - left) / scale, f64::from(down - up) / scale)
+        };
+        for (i, name) in [(1.0, "the wave dash"), (3.0, "the long vowel mark")] {
+            let (width, height) = ink(i);
+            assert!(height > width, "{name}: upright, {width:.1} wide and {height:.1} high");
+        }
     }
 
     #[test]

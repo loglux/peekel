@@ -33,3 +33,15 @@ not-embedded-mono.pdf  written by tools/golden/make-test-pdfs.py too (7 December
           code in each of Monaco, Menlo-Bold and Consolas, TrueType fonts the file does not hold, fixed-pitch by their descriptor,
           every letter 600 wide; Consolas's encoding names Russian letters at 192 on, and its line ends with six of them.
           core/src/pdf_fonts.rs's test sees what hayro asks the resolver for them. No licence question.
+
+not-embedded-cid.pdf  written by tools/golden/make-test-pdfs.py too (7 December 2026): one page of 340 x 180 points, three lines
+          (Latin, Russian, Polish and Czech) in a composite font (Type0, Identity-H) the file does not hold, named TimesNewRoman,Bold,
+          the letters given by its ToUnicode map. core/src/pdf_fonts.rs's tests. No licence question.
+
+broken-loca.pdf  written by tools/golden/make-test-pdfs.py too (7 December 2026): one page of 160 x 160 points, two lines of a
+          square, a space and a smaller square, each in a TrueType font the file holds (written by the script) whose `loca` is
+          broken: its format named 256, its glyphs stored out of order. core/src/pdf_fonts.rs's tests. No licence question.
+
+missing-page.pdf  written by tools/golden/make-test-pdfs.py too (7 December 2026): three pages of 200 x 100 points, red, green and
+          blue, the green one's object overwritten with zeros (its place in the cross-reference table kept), as in a damaged copy of
+          a book. core/tests/pdf.rs. No licence question.

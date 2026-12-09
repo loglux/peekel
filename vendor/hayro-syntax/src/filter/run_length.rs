@@ -29,7 +29,8 @@ pub(crate) fn decode(data: &[u8]) -> Option<Vec<u8>> {
                 let Some(byte) = reader.read_byte() else {
                     break;
                 };
-                decoded.extend([byte].repeat(length));
+                decoded.reserve(length);
+                decoded.resize(decoded.len() + length, byte);
             }
         }
     }
@@ -48,6 +49,12 @@ mod tests {
             decode(&input).unwrap(),
             vec![10, 11, 12, 13, 14, 3, 3, 3, 3]
         );
+    }
+
+    #[test]
+    fn consecutive_maximum_runs() {
+        let output = decode(&[129, 3, 129, 4, 128]).unwrap();
+        assert_eq!(output, [[3; 128], [4; 128]].concat());
     }
 
     // PEEKEL: a stream with no end-of-data byte, and one whose last run is cut off, give what they hold

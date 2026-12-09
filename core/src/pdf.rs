@@ -122,6 +122,13 @@ pub fn set_reduced_jpeg_slack(percent: u8) {
     hayro::hayro_syntax::set_reduced_jpeg_slack(percent);
 }
 
+/// Whether the 14 standard fonts are drawn with hayro's own (Latin only) and never with an installed font of their widths (Times
+/// New Roman for Times): for pictures that must be the same on every machine (`core/tests/pdf_golden.rs`). For every PDF drawn
+/// after; `false` (the default) takes the installed ones.
+pub fn set_own_standard_fonts(own: bool) {
+    crate::pdf_fonts::set_own_standard_fonts(own);
+}
+
 /// The size of page `page` (a number past the end is the last) as [`render_page`] draws it, and how many pages the PDF has; nothing
 /// is drawn.
 pub fn page_size(path: &Path, page: usize) -> Result<((u32, u32), usize), DecodeError> {

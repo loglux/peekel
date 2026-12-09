@@ -29,8 +29,7 @@ impl FontProgram {
         let data = mended_glyph_table(&data, index).unwrap_or(data);
         let mut font = Font::new(data.clone(), index)?;
 
-        // OpenType fonts embedded in PDFs sometimes only contain the tables needed for their
-        // CFF outlines and lack `maxp`, which skrifa needs to know the number of glyphs.
+        // Some embedded OpenType fonts lack `maxp`, so skrifa finds no glyphs.
         if matches!(font.kind(), Kind::Sfnt(..))
             && font.num_glyphs() == 0
             && let Some(cff) = cff_table_font(&data, index)
@@ -38,9 +37,7 @@ impl FontProgram {
             font = cff;
         }
 
-        // Reject fonts with invalid post table version, fixes pdf.js issue 9462. Not sure
-        // if there is a better fix, for some reason skrifa accepts the font which is
-        // completely invalid.
+        // Reject invalid `post` versions, which skrifa accepts (pdf.js issue 9462).
         if matches!(font.kind(), Kind::Sfnt(..))
             && font.tables().post().is_ok_and(|p| {
                 !matches!(
@@ -90,6 +87,15 @@ impl FontProgram {
         self.font().glyph_by_name(name).map(GlyphId::from_skrifa)
     }
 
+    pub(crate) fn glyph_name(&self, glyph: GlyphId) -> Option<String> {
+        let name = self.font().glyph_name(glyph.to_skrifa())?;
+        if name.is_synthesized() {
+            return None;
+        }
+
+        Some(name.as_str().to_string())
+    }
+
     pub(crate) fn glyph_by_cid(&self, cid: u32) -> Option<GlyphId> {
         self.font().glyph_by_cid(cid).map(GlyphId::from_skrifa)
     }
@@ -121,6 +127,59 @@ impl FontProgram {
         self.font()
             .charmap()
             .map_unicode(c)
+            .map(GlyphId::from_skrifa)
+    }
+
+    /// PEEKEL: the vertical form of a glyph (the font's `vert` single substitutions, the feature HarfBuzz applies to vertical
+    /// text; not `vrt2`), for vertical text drawn with a font the file does not hold: a CID found through Unicode is the
+    /// horizontal form, so the wave dash and the long vowel mark came out as in horizontal text. `None` when the font has none.
+    pub(crate) fn vertical_glyph(&self, glyph: GlyphId) -> Option<GlyphId> {
+        use skrifa::raw::tables::gsub::{SingleSubst, SubstitutionSubtables};
+
+        let gsub = self.font().tables().gsub().ok()?;
+        let features = gsub.feature_list().ok()?;
+        let lookups = gsub.lookup_list().ok()?;
+        let wanted = glyph.to_skrifa();
+        for tag in [Tag::new(b"vert")] {
+            for record in features.feature_records().iter().filter(|r| r.feature_tag() == tag) {
+                let Ok(feature) = record.feature(features.offset_data()) else {
+                    continue;
+                };
+                for index in feature.lookup_list_indices() {
+                    let Ok(lookup) = lookups.lookups().get(usize::from(index.get())) else {
+                        continue;
+                    };
+                    let Ok(SubstitutionSubtables::Single(subtables)) = lookup.subtables() else {
+                        continue;
+                    };
+                    for subtable in subtables.iter().flatten() {
+                        let found = match subtable {
+                            SingleSubst::Format1(table) => table.coverage().ok().and_then(|c| c.get(wanted)).map(|_| {
+                                (wanted.to_u32() as i64 + i64::from(table.delta_glyph_id())).rem_euclid(65536) as u32
+                            }),
+                            SingleSubst::Format2(table) => table
+                                .coverage()
+                                .ok()
+                                .and_then(|c| c.get(wanted))
+                                .and_then(|i| table.substitute_glyph_ids().get(i as usize))
+                                .map(|g| g.get().to_u32()),
+                            // the formats of 24-bit glyph ids: not met in the fonts looked at
+                            _ => None,
+                        };
+                        if let Some(found) = found {
+                            return Some(GlyphId::new(found));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn cmap_variant_glyph(&self, c: char, selector: char) -> Option<GlyphId> {
+        self.font()
+            .charmap()
+            .map_unicode_variant(c, selector)
             .map(GlyphId::from_skrifa)
     }
 

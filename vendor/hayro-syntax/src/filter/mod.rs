@@ -1,5 +1,3 @@
-//! Results from decoding filtered data streams.
-
 mod ascii_85;
 pub(crate) mod ascii_hex;
 #[cfg(feature = "images")]
@@ -15,6 +13,7 @@ mod jbig2;
 mod jpx;
 mod lzw_flate;
 mod png;
+mod predictor;
 mod run_length;
 
 use crate::object::Dict;

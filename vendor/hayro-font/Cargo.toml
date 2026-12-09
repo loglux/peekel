@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.92"
 name = "hayro-font"
-version = "0.5.0"
+version = "0.6.0"
 authors = ["Laurenz Stampfl <laurenz.stampfl@gmail.com>"]
 build = false
 autolib = false
@@ -39,11 +39,11 @@ path = "src/lib.rs"
 version = "2.10"
 
 [dependencies.hayro-cmap]
-version = "0.1.1"
+version = "0.1.2"
 default-features = false
 
 [dependencies.hayro-syntax]
-version = "0.9.0"
+version = "0.10.0"
 features = ["std"]
 default-features = false
 
@@ -62,7 +62,8 @@ version = "2"
 version = "1"
 
 [dependencies.skrifa]
-version = "0.49.0"
+version = "0.50.0"
+features = ["type1"]
 
 [lints.clippy]
 collection_is_never_read = "warn"

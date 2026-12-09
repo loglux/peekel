@@ -5,7 +5,7 @@ use crate::color::{Color, ColorSpace};
 use crate::context::{Context, InterpreterCache};
 use crate::device::Device;
 use crate::font::GlyphRun;
-use crate::interpret::state::{ActiveTransferFunction, State};
+use crate::interpret::state::{ActiveTransferFunction, PaintState, State};
 use crate::shading::Shading;
 use crate::util::{Float32Ext, RectExt, hash128};
 use crate::x_object::soft_mask::SoftMask;
@@ -34,15 +34,19 @@ pub enum Pattern<'a> {
 }
 
 impl<'a> Pattern<'a> {
-    pub(crate) fn new(object: Object<'a>, ctx: &Context<'a>) -> Option<Self> {
+    pub(crate) fn new(
+        object: Object<'a>,
+        ctx: &Context<'a>,
+        paint: &PaintState<'a>,
+    ) -> Option<Self> {
         match object {
             Object::Dict(dict) => Some(Self::Shading(ShadingPattern::new(
                 &dict,
                 &ctx.interpreter_cache.object_cache,
             )?)),
-            Object::Stream(stream) => {
-                Some(Self::Tiling(Box::new(TilingPattern::new(stream, ctx)?)))
-            }
+            Object::Stream(stream) => Some(Self::Tiling(Box::new(TilingPattern::new(
+                stream, ctx, paint,
+            )?))),
             _ => None,
         }
     }
@@ -66,8 +70,10 @@ impl<'a> Pattern<'a> {
     }
 
     pub(crate) fn set_transfer_function(&mut self, tf: ActiveTransferFunction) {
-        if let Self::Shading(p) = self {
-            p.transfer_function = Some(tf);
+        match self {
+            Self::Shading(p) => p.transfer_function = Some(tf),
+            // PEEKEL: a tiling pattern too (TilingPattern::transfer_function)
+            Self::Tiling(p) => p.transfer_function = Some(tf),
         }
     }
 }
@@ -129,7 +135,6 @@ impl CacheKey for ShadingPattern {
 #[derive(Clone)]
 pub struct TilingPattern<'a> {
     cache_key: u128,
-    ctx_bbox: Rect,
     /// The bbox of the tiling pattern.
     pub bbox: Rect,
     /// The step in the x direction.
@@ -141,9 +146,10 @@ pub struct TilingPattern<'a> {
     /// An additional opacity to apply to the pattern cell as a whole.
     pub opacity: f32,
     stream: Stream<'a>,
-    is_color: bool,
-    pub(crate) stroke_paint: Color,
-    pub(crate) non_stroking_paint: Color,
+    stencil_color: Option<Color>,
+    /// PEEKEL: the transfer function in force where the pattern paints: applied to the cell's own colours and to an uncoloured
+    /// pattern's colour, as PDFium and pdf.js do (it was applied to a shading pattern only; pdf.js's transfer_maps.pdf).
+    transfer_function: Option<ActiveTransferFunction>,
     resources: Resources<'a>,
     pub(crate) cache: InterpreterCache<'a>,
     pub(crate) settings: InterpreterSettings,
@@ -158,7 +164,11 @@ impl Debug for TilingPattern<'_> {
 }
 
 impl<'a> TilingPattern<'a> {
-    pub(crate) fn new(stream: Stream<'a>, ctx: &Context<'a>) -> Option<Self> {
+    pub(crate) fn new(
+        stream: Stream<'a>,
+        ctx: &Context<'a>,
+        paint: &PaintState<'a>,
+    ) -> Option<Self> {
         let cache_key = stream.cache_key();
         let dict = stream.dict();
 
@@ -166,9 +176,14 @@ impl<'a> TilingPattern<'a> {
         let x_step = dict.get::<f32>(X_STEP)?;
         let y_step = dict.get::<f32>(Y_STEP)?;
 
-        if x_step.is_nearly_zero() || y_step.is_nearly_zero() || bbox.is_zero_area() {
+        if bbox.is_zero_area() {
             return None;
         }
+        // PEEKEL: a step of nearly nothing (pdf.js's tiling-pattern-tiny-steps.pdf: 0.001 for a cell of 10) overlaps the
+        // copies into one solid area, which other readers draw; the pattern was dropped, and the page left white. Such a step
+        // is taken as the cell's own size: no gaps, as many copies as the area needs. A larger step is drawn as before.
+        let x_step = if x_step.is_nearly_zero() { bbox.width() as f32 } else { x_step };
+        let y_step = if y_step.is_nearly_zero() { bbox.height() as f32 } else { y_step };
 
         let is_color = dict.get::<u8>(PAINT_TYPE)? == 1;
         let matrix = dict
@@ -176,22 +191,14 @@ impl<'a> TilingPattern<'a> {
             .map(Affine::new)
             .unwrap_or_default();
 
-        let ctx_bbox = ctx.bbox();
-
-        let fill = ctx.fill_paint();
-        let fill_cs = fill
-            .color_space
-            .pattern_cs()
-            .unwrap_or(ColorSpace::device_gray());
-        let non_stroking_paint = Color::new(fill_cs, fill.color.clone(), 1.0);
-
-        let stroke = ctx.stroke_paint();
-        let stroke_cs = stroke
-            .color_space
-            .pattern_cs()
-            .unwrap_or(ColorSpace::device_gray());
-        let stroke_paint = Color::new(stroke_cs, stroke.color.clone(), 1.0);
-        let nesting_depth = ctx.nesting_depth() + 1;
+        let stencil_color = (!is_color).then(|| {
+            let cs = paint
+                .color_space
+                .pattern_cs()
+                .unwrap_or_else(ColorSpace::device_gray);
+            Color::new(cs, paint.color.clone(), 1.0)
+        });
+        let nesting_depth = ctx.nesting_depth().saturating_add(1);
         let resources = Resources::new(dict.get(RESOURCES).unwrap_or_default());
 
         Some(Self {
@@ -201,11 +208,9 @@ impl<'a> TilingPattern<'a> {
             y_step,
             matrix,
             opacity: 1.0,
-            ctx_bbox,
-            is_color,
+            stencil_color,
+            transfer_function: None,
             stream,
-            stroke_paint,
-            non_stroking_paint,
             settings: ctx.settings.clone(),
             resources,
             cache: ctx.interpreter_cache.clone(),
@@ -215,24 +220,24 @@ impl<'a> TilingPattern<'a> {
     }
 
     /// Interpret the contents of the pattern into the given device.
-    pub fn interpret(
-        &self,
-        device: &mut impl Device<'a>,
-        initial_transform: Affine,
-        is_stroke: bool,
-    ) -> Option<()> {
+    pub fn interpret(&self, device: &mut impl Device<'a>, initial_transform: Affine) -> Option<()> {
+        if self.nesting_depth > crate::context::MAX_NESTED_INTERPRETATION_DEPTH {
+            return None;
+        }
+
         let state = State::new(initial_transform);
 
         let mut context = Context::new_with(
             state.ctm,
-            // TODO: bbox?
-            (initial_transform * self.ctx_bbox.to_path(0.1)).bounding_box(),
+            initial_transform.transform_rect_bbox(self.bbox),
             &self.cache,
             self.xref,
             self.settings.clone(),
             state,
             self.nesting_depth,
         );
+        // PEEKEL: the cell's colours through the transfer function in force (TilingPattern::transfer_function)
+        context.compositing_mut().transfer_function = self.transfer_function.clone();
 
         let decoded = self.stream.decoded_data().ok()?;
         let iter = TypedIter::new(decoded.as_ref());
@@ -243,17 +248,16 @@ impl<'a> TilingPattern<'a> {
         };
         device.push_clip_path(&clip_path);
 
-        if self.is_color {
-            interpret(iter, &self.resources, &mut context, device);
-        } else {
-            let paint = if !is_stroke {
-                Paint::Color(self.non_stroking_paint.clone())
-            } else {
-                Paint::Color(self.stroke_paint.clone())
+        if let Some(color) = &self.stencil_color {
+            // PEEKEL: an uncoloured pattern's colour through it too
+            let paint = match &self.transfer_function {
+                Some(tf) => Paint::Color(Color::from_rgba(tf.apply(&color.to_rgba()))),
+                None => Paint::Color(color.clone()),
             };
-
-            let mut device = StencilPatternDevice::new(device, paint.clone());
+            let mut device = StencilPatternDevice::new(device, paint);
             interpret(iter, &self.resources, &mut context, &mut device);
+        } else {
+            interpret(iter, &self.resources, &mut context, device);
         }
 
         device.pop_clip();
@@ -264,19 +268,14 @@ impl<'a> TilingPattern<'a> {
 
 impl CacheKey for TilingPattern<'_> {
     fn cache_key(&self) -> u128 {
-        // An uncolored pattern is drawn in the color it is painted with.
-        let colors = (!self.is_color).then(|| {
-            (
-                self.non_stroking_paint.to_rgba().to_rgba8(),
-                self.stroke_paint.to_rgba().to_rgba8(),
-            )
-        });
-
+        let color = self.stencil_color.as_ref().map(|c| c.to_rgba().to_rgba8());
         hash128(&(
             self.cache_key,
             self.matrix.cache_key(),
             self.opacity.to_bits(),
-            colors,
+            color,
+            // PEEKEL: drawn under another transfer function, another picture
+            self.transfer_function.as_ref().map(ActiveTransferFunction::tables),
         ))
     }
 }
@@ -309,7 +308,15 @@ impl<'a, T: Device<'a>> Device<'a> for StencilPatternDevice<'a, '_, T> {
         self.inner.push_clip_path(clip_path);
     }
 
-    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
+    fn push_transparency_group(
+        &mut self,
+        _: f32,
+        _: Option<SoftMask<'_>>,
+        _: BlendMode,
+        _: bool,
+        _: bool,
+    ) {
+    }
 
     fn draw_glyph_run(
         &mut self,

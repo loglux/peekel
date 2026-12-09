@@ -5,13 +5,60 @@ Not members of the workspace (`exclude` in `Cargo.toml`), so our lints do not ju
 
 | Folder | What | From | Licence |
 |---|---|---|---|
-| `hayro` | hayro's renderer, 0.9.0 | crates.io, `hayro` 0.9.0 (github.com/LaurenzV/hayro); its example left out | MIT OR Apache-2.0 |
-| `hayro-syntax` | hayro's PDF reader, 0.9.0 | crates.io, `hayro-syntax` 0.9.0 (github.com/LaurenzV/hayro) | MIT OR Apache-2.0 |
-| `hayro-interpret` | hayro's interpreter, 0.9.0 | crates.io, `hayro-interpret` 0.9.0 (github.com/LaurenzV/hayro); its examples left out | MIT OR Apache-2.0 |
-| `hayro-font` | hayro's fonts, 0.5.0, with the standard fonts it carries (Foxit's from PDFium, a BSD-style licence: `assets/LICENSE_FOXIT`; in the program before, from crates.io) | crates.io, `hayro-font` 0.5.0 (github.com/LaurenzV/hayro) | MIT OR Apache-2.0 |
-| `vello_common` | what hayro's rasterizer (vello_cpu) is built on, 0.3.0 | crates.io, `vello_common` 0.3.0 (github.com/linebender/vello) | MIT OR Apache-2.0 |
+| `hayro` | hayro's renderer, 0.10.0 | crates.io, `hayro` 0.10.0 (github.com/LaurenzV/hayro); its example left out | MIT OR Apache-2.0 |
+| `hayro-syntax` | hayro's PDF reader, 0.10.0 | crates.io, `hayro-syntax` 0.10.0 (github.com/LaurenzV/hayro) | MIT OR Apache-2.0 |
+| `hayro-interpret` | hayro's interpreter, 0.10.0 | crates.io, `hayro-interpret` 0.10.0 (github.com/LaurenzV/hayro); its examples left out | MIT OR Apache-2.0 |
+| `hayro-font` | hayro's fonts, 0.6.0, with the standard fonts it carries (Foxit's from PDFium, a BSD-style licence: `assets/LICENSE_FOXIT`; in the program before, from crates.io) | crates.io, `hayro-font` 0.6.0 (github.com/LaurenzV/hayro) | MIT OR Apache-2.0 |
+| `vello_common` | what hayro's rasterizer (vello_cpu) is built on, 0.4.0 | crates.io, `vello_common` 0.4.0 (github.com/linebender/vello) | MIT OR Apache-2.0 |
 | `zune-jpeg` | the JPEG decoder, 0.5.16-rc4 | github.com/etemesi254/zune-image, branch `dev`, commit `b077e9badc9257e7e9b206f0a3f3f2fc7ad64227` (27 November 2026), `crates/zune-jpeg` | MIT OR Apache-2.0 OR Zlib |
 | `zune-core` | what zune-jpeg is built on, 0.5.4 | the same commit, `crates/zune-core` | MIT OR Apache-2.0 OR Zlib |
+
+## Taking a newer hayro (8 December 2026: 0.9 to 0.10)
+
+How it was done, to be done so again: each file we changed merged three ways (`git merge-file`: our copy, the crates.io file of
+the version we had as the base, the new version's file), the new crate otherwise taken whole (its `Cargo.lock` and examples left
+out, as before); the files that did not merge by themselves (RunLength, `cid.rs`, `hayro-font`'s `lib.rs`) done by hand; then the
+`PEEKEL` marks counted in the old copy and the new one, file by file (only those 0.10 makes itself may go). Checked: the core's
+tests (469; the golden pictures unchanged), this PC's and pdf.js's pages drawn again against PDFium and pdf.js (none further; two
+JPEG 2000 pages nearer, `jpx_subsampling.pdf` now as pdf.js draws it, which PDFium does not), `shrink` and `colours` on the
+SM-T580, and the time on the SM-T580 over pdf.js's files (1250 pages: 159 s with 0.9, 127 s with 0.10; a page of 50 ms or more
+about as fast, median 0.96; the slowest much faster, 6.8 s to 0.6 s; a few light ones 10 to 50 ms slower; measured by hand with `pdf_draw_survey` built for ARM, where Peekel TV's
+`probe.ps1` and `probe-run.sh` were the written way: the next newer hayro is timed by them). Gone with 0.10: the
+query of a composite font built with its descendant font's descriptor, and `FontName` read from the descriptor (0.10 does both).
+The core needed one change: `Device::push_transparency_group` takes two more flags (isolated, knockout).
+
+## Every change, and what guards it (7 December 2026)
+
+Found by comparing each copy with its crates.io original file by file (`diff -r`, Cargo files and docs left aside): every file
+that differs has a `PEEKEL` mark; there are no other changes. zune-jpeg and zune-core are taken whole from their `dev` branch (no
+change of ours). "Guard": what fails if the change is lost, as when a newer version of the crate is taken. The crates' own
+`#[test]`s here run only from their folder (`cargo test` in `vendor/<crate>`), not in `tasks check`.
+"Needs a device": what only 32-bit ARM shows (the switch `cfg!(target_arch = "arm")`, the speed): the core's tests built for
+`armv7-linux-androideabi` and run on the Samsung SM-T580 by adb, and the timings measured there.
+How, and the core timed there before and after a change: Peekel TV's `docs/development.md`, "On a device" (its
+`tools/device/probe.ps1 core-tests shrink colours` and `probe.ps1 build before|after` with `probe-run.sh`, from the checkout
+`..\sixview-work`; the two tablets' differences in a table there). One procedure, written once: not a second one here. Done 7 and 8
+December 2026: `shrink` 5 passed, `colours` 3 passed on the SM-T580 (built with NEON). Tests that read the test files (`env!` of
+the folder on this PC) cannot run there as they are.
+
+| Change | Files | Guard on any machine | Needs a device | Offer upstream |
+|---|---|---|---|---|
+| A JPEG drawn smaller decoded at 1/8, 1/4 or 1/2 (zune-jpeg's reduced IDCT); the slack the program allows | `hayro-syntax`: `filter/dct.rs`, `filter/mod.rs` | `core/tests/pdf.rs` `a_scan_drawn_small_is_its_picture_decoded_smaller`; `core/tests/jpeg_slack.rs` | the speed: a JPEG page on the 32-bit tablet (0.57 s before) | yes, with the numbers, once zune-jpeg releases the reduced IDCT |
+| A picture shrunk by an area average on 32-bit ARM | `hayro`: `image.rs`, `shrink.rs`, `lib.rs` | `core/tests/shrink.rs` (the function, built everywhere) | that 32-bit ARM calls it, and the speed | no: kept ours (the author, 8 December 2026) |
+| A picture's colours converted once each on 32-bit ARM | `hayro-interpret`: `color/icc.rs`, `color/mod.rs`, `color/remembered.rs` | `core/tests/colours.rs` (the function) | as above | no: kept ours (the author, 8 December 2026) |
+| A RunLength stream with no end byte | `hayro-syntax`: `filter/run_length.rs` | page 9 of `features.pdf` (`core/tests/pdf_golden.rs`); `run_length_without_its_end` in the crate | no | only with a real public file |
+| A page the file lost keeps its place | `hayro-syntax`: `page.rs` | `core/tests/pdf.rs` `a_page_the_file_lost_keeps_its_place` | no | only with a real public file |
+| A font not in the file when the standard one lacks its letters (`lacking`, `named_only`) | `hayro-font`: `standard_font.rs`, `lib.rs` | `pdf_fonts::tests` (`not-embedded*.pdf`) | no | no: the core's resolver answers a standard font with a full one (8 December 2026); this is for a machine with none of them (Android before Tinos is fetched) |
+| The fixed-pitch flag read from the descriptor | `hayro-font`: `lib.rs` | `pdf_fonts::tests` `a_monospace_font_not_in_the_file_is_asked_for_as_monospace` | no | offered as LaurenzV/hayro#1954 with `pick_standard_font` trusting the flag for a monospace name only (the flag alone makes Calibri of `issue11915.pdf` monospace) |
+| A TrueType font with a broken `loca` | `hayro-font`: `program/mod.rs` | `pdf_fonts::tests` `a_font_whose_table_of_glyphs_is_broken_is_drawn` | no | yes: pdf.js's `issue2537r.pdf`, `issue11131_reduced.pdf` |
+| Vertical forms (`vert`) in vertical text of a CJK font not in the file | `hayro-font`: `cid.rs`, `program/mod.rs` | `pdf_fonts::tests` `vertical_japanese_in_a_font_not_in_the_file_takes_the_vertical_forms` | no | offered as LaurenzV/hayro#1963 (the author, 8 December 2026): pdf.js's `vertical_rotated_fallback_glyphs.pdf`, `pattern_text_rotated_fallback_glyphs.pdf` (not in hayro's tests) |
+| Text shown to clip by whose glyphs have no outline clips everything | `hayro-interpret`: `interpret/state.rs`, `interpret/text.rs`, `interpret/mod.rs` | `core/tests/pdf.rs` `text_that_clips_by_glyphs_with_no_outline_lets_nothing_through` | no | not yet asked: pdf.js's `recursiveCompositGlyf.pdf` (not in hayro's tests) |
+| A tiling step of nearly nothing taken as the cell's size | `hayro-interpret`: `pattern.rs` | `core/tests/pdf.rs` `a_tiling_pattern_of_a_step_of_nearly_nothing_fills_its_area` | no | not yet asked: pdf.js's `tiling-pattern-tiny-steps.pdf` (not in hayro's tests) |
+| A transfer function applied to tiling patterns; `/Identity` in a `TR` array | `hayro-interpret`: `pattern.rs`, `function/mod.rs`, `interpret/state.rs` | `core/tests/pdf.rs` `a_transfer_function_turns_the_colours_of_tiling_patterns_and_reads_identity_in_an_array` | no | not yet asked: pdf.js's `transfer_maps.pdf` (not in hayro's tests) |
+| A transparency group that is not isolated, of full opacity, no mask, normal blend, drawn on the page itself | `hayro`: `lib.rs` | `core/tests/pdf.rs` `a_group_that_is_not_isolated_blends_with_the_page_beneath` | no | not yet asked: pdf.js's `knockout_blend_multiply.pdf`, `knockout_inner_backdrop.pdf` |
+| An annotation with no appearance (no `/AP`) drawn from its dictionary: square, circle, ink, line, polygon, polyline | `hayro-interpret`: `interpret/appearance.rs` (new), `interpret/mod.rs` | `core/tests/pdf.rs` `annotations_with_no_appearance_of_their_own_are_drawn_from_their_dictionaries` | no | not yet asked: pdf.js's `annotation-*-without-appearance.pdf`, `issue17904.pdf`, `issue20062.pdf` |
+| The edges of what a PDF draws darker (gamma 1.4) | `vello_common`: `coverage.rs`, `strip.rs`, `rect.rs`, `lib.rs`; `hayro`: `glyph_cache.rs` | page 11 of `features.pdf` (`core/tests/pdf_golden.rs`) | the look, on a tablet | no: Peekel's choice of look |
+| `unsafe` denied, not forbidden (for the NEON of `shrink.rs`) | `hayro`: `lib.rs` | builds | the NEON build on 32-bit ARM | no |
 
 **Why (27 November 2026).** A page of a PDF that is one large JPEG (a magazine, a scan in colour) was slow on a 32-bit ARM
 tablet: about 0.57 s at any size drawn, since hayro decodes the picture whole and shrinks it after, and zune-jpeg's NEON code is
@@ -70,6 +117,15 @@ the core's backlog item 21; the stream held exactly the picture's bytes, with no
 
 **When to drop it.** When hayro-syntax takes the end of the data as the end of a RunLength stream (the change is to be offered).
 
+**`hayro-syntax`: a page the file lost keeps its place (7 December 2026).** `src/page.rs` left out a kid of the page tree whose
+object cannot be read, and every page after it moved up a place: a damaged copy of a book (two runs of 4 MB of zeros where 112 of
+its 293 pages were) had 181 pages, its page 180 the book's 280th, where PDFium and pdf.js count 293 (found by drawing this PC's
+PDFs with four renderers, the core's backlog item 21). Such a kid is an empty page now, of the size its parent gives, else of the
+page before it, marked (`Page::is_missing`, new). A kid that is a part of the tree (a `Pages` node) and lost keeps one place only:
+how many pages it held is not known. Tested by `core/tests/pdf/missing-page.pdf` (`core/tests/pdf.rs`; fails without the change).
+
+**When to drop it.** When hayro-syntax keeps the place of a page it cannot read (the change is to be offered).
+
 **`hayro-font`: a font the file does not hold, when the standard one lacks its letters (6 December 2026).** hayro draws a font
 that is not in the file with one of the 14 standard fonts it carries (Foxit's), which have Latin letters only. A Times New Roman
 whose encoding names Russian letters (`Acyrillic`, `Becyrillic`...), as converters write it, lost every Russian letter: a page of a
@@ -100,7 +156,10 @@ what hayro asks the resolver; it fails without either change); the pictures of `
 
 **When to drop it.** When hayro reads both (the change is to be offered).
 
-**`hayro-font`: a composite font the file does not hold, named as a standard one (7 December 2026).** `src/cid.rs` drew a Type0
+**`hayro-font`: a composite font the file does not hold, named as a standard one (7 December 2026; dropped 8 December 2026 but for
+its first line).** Now the core answers the standard font itself with a full one (`core/src/pdf_fonts.rs`, `standard`), and
+`src/cid.rs` asks as hayro does; what stayed, the query of a composite font not named as a standard one built with its
+descendant font's descriptor, went with hayro 0.10, which builds it so itself. What it was: `src/cid.rs` drew a Type0
 font not in the file whose name is a standard font's (`TimesNewRoman,Bold`, `Arial,Bold`: Word's names) with that standard font,
 which has Latin letters only, and never asked the core: Polish, Czech and Russian text came out with most letters missing or as
 other glyphs (pdf.js's `issue5244.pdf`, `issue2840.pdf`, `issue19550.pdf`, `issue13916.pdf`). It is asked of the resolver now, as
@@ -115,6 +174,74 @@ of order (`issue11131_reduced.pdf`, made by FOP 0.20.4; a glyph ended where the 
 draw both. `src/program/mod.rs`'s `mended_glyph_table` (new) rebuilds such a font in a copy: the format told by the size of `loca`,
 each glyph ending where the nearest offset after its own begins (empty where the next offset is its own), `glyf` and `loca`
 written anew. A sound font is used as it is. Tested by `core/tests/pdf/broken-loca.pdf` (both kinds, and that a space stays empty).
+
+
+**`hayro-font`: vertical forms in vertical text of a font the file does not hold (8 December 2026).** A composite font not in the
+file is drawn by Unicode with an installed one (`Type0Font::map_code`, through `map_via_unicode`): the CID of a vertical CMap
+(`UniJIS-UCS2-V`) is mapped to the character's horizontal form, so in a column of Japanese the wave dash, the long vowel mark
+and the dashes lay across it (pdf.js's `vertical_rotated_fallback_glyphs.pdf`, `pattern_text_rotated_fallback_glyphs.pdf`).
+`FontProgram::vertical_glyph` (new) takes the font's vertical form, by its `vert` single substitutions, and `map_code`
+uses it where the vertical CMap asks for a vertical form: where its CID differs from its horizontal twin's (`UniJIS-UCS2-V`
+against `UniJIS-UCS2-H`). Not for every glyph `vert` covers: Noto Sans CJK's moves the kana too, which the CMap leaves as they
+are (pdf.js's `issue11555.pdf`, in hayro's tests, changed by the first version). Windows' renderer draws these forms across
+the column too, cut short; PDFium and pdf.js draw no CJK font not in the file here. Tested by
+`core/tests/pdf/not-embedded-vertical.pdf` (あ〜あーあ in a column: the wave dash and the long vowel mark higher than wide; 34.6
+points wide and 7.6 high without the change).
+
+
+**`hayro-interpret`: text that clips by glyphs with no outline (8 December 2026).** Text shown in a clipping mode (`7 Tr`) adds
+its glyphs' outlines to a clip set at `ET`; when none had an outline, no clip was set at all, so what was meant to show through
+the letters covered the whole page (pdf.js's `recursiveCompositGlyf.pdf`: its only glyph is a composite that names itself, not
+drawn; the page came out red, PDFium's and pdf.js's are white but for pdf.js's small boxes). `TextState::clip_used` (new) records
+that text was shown to clip by, and `ET` then sets the clip even if empty: nothing is drawn through it until `Q`. Tested by
+`core/tests/pdf/clip-by-spaces.pdf` (spaces in mode 7, then a red fill: white; red without the change).
+
+**`hayro-interpret`: a tiling step of nearly nothing (8 December 2026).** A tiling pattern whose `XStep` or `YStep` is under
+1/256 was dropped, and the area it filled left white (pdf.js's `tiling-pattern-tiny-steps.pdf`: a cell of 10 stepping by 0.001,
+black in pdf.js and Windows' renderer). The copies of such a step overlap into one area: the step is taken as the cell's own size
+(`pattern.rs`), so the cell repeats with no gap, as many times as the area needs. A larger step is drawn as before (one far smaller
+than its cell would mean very many copies; left as it is, as a cell may name a bounding box larger than what it draws). Tested by
+`core/tests/pdf/tiling-tiny-step.pdf` (a blue cell stepping by 0.001: blue; white without the change).
+
+Drawn again against PDFium: pdf.js's pages, one changed (`recursiveCompositGlyf.pdf`, 178.75 to 0); this PC's 4794 pages
+unchanged (`C:\peekel-testbooks\pdf-references\results\clip-tiling-*`).
+
+**`hayro-interpret`: transfer functions and tiling patterns (8 December 2026).** A transfer function (`TR`, `TR2`) was applied
+to plain colours, pictures and shading patterns, not to tiling patterns: their cells kept their colours, and an uncoloured
+pattern the colour it was painted with. PDFium and pdf.js turn both (pdf.js's `transfer_maps.pdf`; Windows' renderer applies
+no transfer function at all). `TilingPattern` now holds the function in force where it paints: the cell is drawn with it in
+its graphics state, an uncoloured pattern's colour goes through it, and it is part of the pattern's cache key. And a `TR`
+array of four functions with `/Identity` among them was dropped as a whole, the function before it kept: an entry `/Identity`
+is now the identity (`TransferFunction::identity`). Tested by `core/tests/pdf/transfer-patterns.pdf` (under 1 - x: a pattern
+of blue cells yellow, an uncoloured pattern painted red cyan, red under `[/Identity f /Identity /Identity]` yellow). Drawn again
+against PDFium: two of pdf.js's pages nearer (`perf_structure_transfer_functions.pdf` 6.09 to 1.18, `transfer_maps.pdf` 34.76
+to 16.08, the rest where PDFium and pdf.js differ), nothing else changed; this PC's pages unchanged
+(`C:\peekel-testbooks\pdf-references\results\transfer-*`).
+
+**`hayro`: a transparency group that is not isolated (8 December 2026).** The renderer drew every group on a layer of its own,
+so what a group not isolated (`/I false`) holds blended with nothing rather than with the page beneath it (pdf.js's
+`knockout_blend_multiply.pdf`: a cyan square multiplied over yellow, cyan where PDFium, pdf.js and Windows' renderer draw it
+green). Such a group of full opacity, with no soft mask and the normal blend mode is the same as its contents drawn on the page
+itself, and is now so drawn (`Renderer::flat_groups` records which groups had no layer, for the pop). A group with an opacity,
+a mask or a blend mode of its own keeps its layer. hayro also wraps a picture in such a group, so a plain picture is now drawn on
+the page directly too. Tested by `core/tests/pdf/group-not-isolated.pdf` (green; cyan without the change). Drawn again against
+PDFium: 9 of pdf.js's pages moved by 0.1 or more, all nearer (`knockout_inner_backdrop.pdf` 38.97 to 0, `knockout_blend_multiply.pdf`
+10.90 to 0, `issue13242.pdf` 3.65 to 1.47, `nonisolated_blend_smask.pdf` 1.62 to 0.63, `bug1873345.pdf` 1.50 to 0.81) and one of
+this PC's (1.40 to 1.26); the rest moved less than 0.1, the rounding of a layer
+(`C:\peekel-testbooks\pdf-references\results\group-*`).
+
+**`hayro-interpret`: annotations with no appearance of their own (8 December 2026).** hayro drew an annotation by its appearance
+stream only, so one with none (no `/AP`) was not drawn: squares, circles and ink written so by Okular (pdf.js's
+`annotation-square-circle-without-appearance.pdf`, `annotation-ink-without-appearance.pdf`), which PDFium, pdf.js and Windows'
+renderer all draw. `interpret/appearance.rs` (new) makes the appearance from the dictionary, as a content stream in the page's
+space: the border colour `/C`, the inside colour `/IC`, the width from `/BS /W` or `/Border`, a dash from `/BS /D` when `/S` is
+`/D`, `/RD`, and the opacity `/CA`; for squares, circles, ink (round joins), lines (`/L`), polygons and polylines (`/Vertices`).
+Not line endings (`/LE`), clouds (`/BE`) or text annotations. Tested by `core/tests/pdf/annotations-without-appearance.pdf` (a
+square, a circle and ink; nothing drawn without the change). Drawn again: 8 of pdf.js's pages changed, every one nearer pdf.js
+(`annotation-square-circle-without-appearance.pdf` 7.32 to 0.24 against pdf.js, 7.38 to 0.14 against PDFium;
+`issue20062.pdf`, a polygon with no appearance, 4.38 to 0.06 against pdf.js). PDFium draws no line, polygon or polyline
+without an appearance, so against it 6 of them are further; Windows' renderer draws polygons and polylines, not lines. This
+PC's pages unchanged (`C:\peekel-testbooks\pdf-references\results\annot-*`).
 
 **When to drop them.** When hayro does the same (the changes are to be offered).
 
