@@ -81,10 +81,7 @@ impl core::fmt::Debug for ZByteIoError {
                 writeln!(f, "Not enough bytes, expected {expected} but found {found}")
             }
             ZByteIoError::NotEnoughBuffer(expected, found) => {
-                writeln!(
-                    f,
-                    "Not enough buffer to write {expected} bytes, buffer size is {found}"
-                )
+                writeln!(f, "Not enough buffer to write {expected} bytes, buffer size is {found}")
             }
             ZByteIoError::Generic(err) => {
                 writeln!(f, "Generic I/O error: {err}")
@@ -511,8 +508,7 @@ mod tests {
     #[cfg(feature = "std")]
     #[test]
     fn std_unexpected_eof_is_recoverable() {
-        let err =
-            ZByteIoError::StdIoError(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, ""));
+        let err = ZByteIoError::StdIoError(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, ""));
         assert!(err.is_recoverable_eof());
     }
 

@@ -32,8 +32,8 @@ const MARKER_BODY_CANCEL_CHUNK_SIZE: usize = 4096;
 /// I/O failure has already happened (and been surfaced to the caller) before
 /// the parser starts mutating decoder fields.
 pub(crate) struct MarkerBody<'a> {
-    body:     &'a [u8],
-    position: usize
+    body: &'a [u8],
+    position: usize,
 }
 
 impl<'a> MarkerBody<'a> {
@@ -51,7 +51,7 @@ impl<'a> MarkerBody<'a> {
 
     fn read_u8(&mut self) -> Result<u8, DecodeErrors> {
         let byte = *self.body.get(self.position).ok_or(DecodeErrors::FormatStatic(
-            "Marker payload shorter than declared length"
+            "Marker payload shorter than declared length",
         ))?;
         self.position += 1;
         Ok(byte)
@@ -60,7 +60,7 @@ impl<'a> MarkerBody<'a> {
     fn read_u16_be(&mut self) -> Result<u16, DecodeErrors> {
         if self.position + 2 > self.body.len() {
             return Err(DecodeErrors::FormatStatic(
-                "Marker payload shorter than declared length"
+                "Marker payload shorter than declared length",
             ));
         }
         let v = u16::from_be_bytes([self.body[self.position], self.body[self.position + 1]]);
@@ -71,7 +71,7 @@ impl<'a> MarkerBody<'a> {
     fn read_exact(&mut self, dst: &mut [u8]) -> Result<(), DecodeErrors> {
         if self.position + dst.len() > self.body.len() {
             return Err(DecodeErrors::FormatStatic(
-                "Marker payload shorter than declared length"
+                "Marker payload shorter than declared length",
             ));
         }
         dst.copy_from_slice(&self.body[self.position..self.position + dst.len()]);
@@ -88,12 +88,10 @@ impl<'a> MarkerBody<'a> {
 /// allocation is returned before the recoverable EOF is reported. Keeping the
 /// body scoped to the closure also makes it impossible for safe code to hold
 /// a marker body after the decoder has been dropped.
-pub(crate) fn with_marker_body<T, R, F>(
-    decoder: &mut JpegDecoder<T>, parse: F
-) -> Result<R, DecodeErrors>
+pub(crate) fn with_marker_body<T, R, F>(decoder: &mut JpegDecoder<T>, parse: F) -> Result<R, DecodeErrors>
 where
     T: ZByteReaderTrait,
-    F: FnOnce(&mut JpegDecoder<T>, MarkerBody<'_>) -> Result<R, DecodeErrors>
+    F: FnOnce(&mut JpegDecoder<T>, MarkerBody<'_>) -> Result<R, DecodeErrors>,
 {
     let length = decoder.stream.get_u16_be_err()?;
     let body_len = usize::from(length)
@@ -127,9 +125,7 @@ where
 
 ///**B.2.4.2 Huffman table-specification syntax**
 #[allow(clippy::similar_names, clippy::cast_sign_loss)]
-pub(crate) fn parse_huffman<T: ZByteReaderTrait>(
-    decoder: &mut JpegDecoder<T>
-) -> Result<(), DecodeErrors>
+pub(crate) fn parse_huffman<T: ZByteReaderTrait>(decoder: &mut JpegDecoder<T>) -> Result<(), DecodeErrors>
 where
 {
     with_marker_body(decoder, |decoder, mut cursor| {
@@ -161,7 +157,7 @@ where
             let symbols_sum: i32 = num_symbols.iter().map(|f| i32::from(*f)).sum();
             if symbols_sum > 256 {
                 return Err(DecodeErrors::FormatStatic(
-                    "Encountered Huffman table with excessive length in DHT"
+                    "Encountered Huffman table with excessive length in DHT",
                 ));
             }
             if symbols_sum as usize > cursor.remaining() {
@@ -173,9 +169,7 @@ where
             // symbols in increasing code length
             let mut symbols = [0; 256];
             cursor.read_exact(&mut symbols[0..(symbols_sum as usize)])?;
-            let table = if dc_or_ac == 0
-                && (!decoder.seen_sof || decoder.info.sof.is_lossless())
-            {
+            let table = if dc_or_ac == 0 && (!decoder.seen_sof || decoder.info.sof.is_lossless()) {
                 HuffmanTable::new_lossless(&num_symbols, symbols)?
             } else {
                 HuffmanTable::new(&num_symbols, symbols, dc_or_ac == 0, is_progressive)?
@@ -200,22 +194,20 @@ where
 ///**B.2.4.3 Arithmetic conditioning table-specification syntax**
 #[cfg(feature = "arith")]
 #[allow(clippy::similar_names, clippy::cast_sign_loss)]
-pub(crate) fn parse_dac<T: ZByteReaderTrait>(
-    decoder: &mut JpegDecoder<T>
-) -> Result<(), DecodeErrors>
+pub(crate) fn parse_dac<T: ZByteReaderTrait>(decoder: &mut JpegDecoder<T>) -> Result<(), DecodeErrors>
 where
 {
     with_marker_body(decoder, |decoder, mut cursor| {
         if cursor.body().len() % 2 != 0 {
             return Err(DecodeErrors::FormatStatic(
-                "Bogus (odd) Arithmetic-coding conditioning segment length"
+                "Bogus (odd) Arithmetic-coding conditioning segment length",
             ));
         }
         // Validate everything before committing: collect new entries into a
         // local Vec and apply them only when the whole body parses cleanly.
         enum DacEntry {
             Dc { index: usize, l: u8, u: u8 },
-            Ac { index: usize, kx: u8 }
+            Ac { index: usize, kx: u8 },
         }
         let mut entries: Vec<DacEntry> = Vec::with_capacity(cursor.body().len() / 2);
         while cursor.remaining() >= 2 {
@@ -338,12 +330,11 @@ pub(crate) fn parse_dqt<T: ZByteReaderTrait>(img: &mut JpegDecoder<T>) -> Result
 
 /// Section:`B.2.2 Frame header syntax`
 pub(crate) fn parse_start_of_frame<T: ZByteReaderTrait>(
-    sof: SOFMarkers, img: &mut JpegDecoder<T>
+    sof: SOFMarkers,
+    img: &mut JpegDecoder<T>,
 ) -> Result<(), DecodeErrors> {
     if img.seen_sof {
-        return Err(DecodeErrors::SofError(
-            "Two Start of Frame Markers".to_string()
-        ));
+        return Err(DecodeErrors::SofError("Two Start of Frame Markers".to_string()));
     }
     with_marker_body(img, |img, mut cursor| {
         let dc_symbol_limit = if sof.is_lossless() { 16 } else { 15 };
@@ -364,11 +355,10 @@ pub(crate) fn parse_start_of_frame<T: ZByteReaderTrait>(
         } else {
             dt_precision == 8
                 || (dt_precision == 12
-                && matches!(
-                    sof,
-                    SOFMarkers::ExtendedSequentialHuffman
-                        | SOFMarkers::ProgressiveDctHuffman
-                ))
+                    && matches!(
+                        sof,
+                        SOFMarkers::ExtendedSequentialHuffman | SOFMarkers::ProgressiveDctHuffman
+                    ))
         };
         if !supported_header_precision {
             return Err(DecodeErrors::SofError(format!(
@@ -384,11 +374,19 @@ pub(crate) fn parse_start_of_frame<T: ZByteReaderTrait>(
         trace!("Image height :{img_height}");
 
         if usize::from(img_width) > img.options.max_width() {
-            return Err(DecodeErrors::Format(format!("Image width {} greater than width limit {}. If use `set_limits` if you want to support huge images", img_width, img.options.max_width())));
+            return Err(DecodeErrors::Format(format!(
+                "Image width {} greater than width limit {}. If use `set_limits` if you want to support huge images",
+                img_width,
+                img.options.max_width()
+            )));
         }
 
         if usize::from(img_height) > img.options.max_height() {
-            return Err(DecodeErrors::Format(format!("Image height {} greater than height limit {}. If use `set_limits` if you want to support huge images", img_height, img.options.max_height())));
+            return Err(DecodeErrors::Format(format!(
+                "Image height {} greater than height limit {}. If use `set_limits` if you want to support huge images",
+                img_height,
+                img.options.max_height()
+            )));
         }
 
         // Check image width is zero (height may legitimately be 0 for DNL images
@@ -402,7 +400,7 @@ pub(crate) fn parse_start_of_frame<T: ZByteReaderTrait>(
 
         if num_components == 0 {
             return Err(DecodeErrors::SofError(
-                "Number of components cannot be zero.".to_string()
+                "Number of components cannot be zero.".to_string(),
             ));
         }
 
@@ -442,7 +440,7 @@ pub(crate) fn parse_start_of_frame<T: ZByteReaderTrait>(
             (1, 2) => SampleRatios::V,
             (2, 1) => SampleRatios::H,
             (2, 2) => SampleRatios::HV,
-            (hs, vs) => SampleRatios::Generic(hs, vs)
+            (hs, vs) => SampleRatios::Generic(hs, vs),
         };
 
         // Commit phase: all reads succeeded, mutate the decoder.
@@ -467,14 +465,15 @@ pub(crate) fn parse_start_of_frame<T: ZByteReaderTrait>(
 }
 
 fn validate_scan_parameters(
-    is_lossless: bool, precision: u8, spec_start: u8, spec_end: u8, succ_high: u8, succ_low: u8
+    is_lossless: bool,
+    precision: u8,
+    spec_start: u8,
+    spec_end: u8,
+    succ_high: u8,
+    succ_low: u8,
 ) -> Result<(), DecodeErrors> {
     if is_lossless {
-        if !(1..=7).contains(&spec_start)
-            || spec_end != 0
-            || succ_high != 0
-            || succ_low >= precision
-        {
+        if !(1..=7).contains(&spec_start) || spec_end != 0 || succ_high != 0 || succ_low >= precision {
             return Err(DecodeErrors::SosError(format!(
                 "Invalid lossless scan parameters: predictor={spec_start}, Se={spec_end}, Ah={succ_high}, Pt={succ_low}"
             )));
@@ -511,8 +510,12 @@ fn validate_scan_parameters(
 /// scans that break the others, which its strict mode turns into errors. Like
 /// libjpeg-turbo, this accepts a band sent again at full precision (Ah 0 after Al 0).
 fn validate_progression(
-    components: &[Components], scan: &[usize], spec_start: u8, spec_end: u8, succ_high: u8,
-    succ_low: u8
+    components: &[Components],
+    scan: &[usize],
+    spec_start: u8,
+    spec_end: u8,
+    succ_high: u8,
+    succ_low: u8,
 ) -> Result<(), DecodeErrors> {
     let dc = spec_start == 0;
     if (dc && spec_end != 0) || (!dc && (spec_start > spec_end || scan.len() != 1)) {
@@ -547,21 +550,17 @@ fn validate_progression(
 }
 
 /// Parse a start of scan data
-pub(crate) fn parse_sos<T: ZByteReaderTrait>(
-    image: &mut JpegDecoder<T>
-) -> Result<(), DecodeErrors> {
+pub(crate) fn parse_sos<T: ZByteReaderTrait>(image: &mut JpegDecoder<T>) -> Result<(), DecodeErrors> {
     with_marker_body(image, |image, mut cursor| {
         let ls = cursor.body().len() + 2; // total scan header length including the length field
-        // Number of image components in scan
+                                          // Number of image components in scan
         let ns = cursor.read_u8()?;
 
         let mut seen: [_; 5] = [-1; { MAX_COMPONENTS + 1 }];
 
         let smallest_size = 6 + 2 * usize::from(ns);
         if ls != smallest_size {
-            return Err(DecodeErrors::SosError(format!(
-                "Bad SOS length {ls},corrupt jpeg"
-            )));
+            return Err(DecodeErrors::SosError(format!("Bad SOS length {ls},corrupt jpeg")));
         }
 
         // Check number of components.
@@ -573,7 +572,7 @@ pub(crate) fn parse_sos<T: ZByteReaderTrait>(
 
         if image.info.components == 0 {
             return Err(DecodeErrors::FormatStatic(
-                "Error decoding SOF Marker, Number of components cannot be zero."
+                "Error decoding SOF Marker, Number of components cannot be zero.",
             ));
         }
 
@@ -637,9 +636,7 @@ pub(crate) fn parse_sos<T: ZByteReaderTrait>(
         if image.options.strict_mode() && ns > 1 {
             let blocks: usize = huff_assignments
                 .iter()
-                .map(|&(j, _)| {
-                    image.components[j].horizontal_sample * image.components[j].vertical_sample
-                })
+                .map(|&(j, _)| image.components[j].horizontal_sample * image.components[j].vertical_sample)
                 .sum();
             if blocks > 10 {
                 return Err(DecodeErrors::SosError(format!(
@@ -661,7 +658,7 @@ pub(crate) fn parse_sos<T: ZByteReaderTrait>(
             spec_start,
             spec_end,
             succ_high,
-            succ_low
+            succ_low,
         )?;
         if image.is_progressive && image.options.strict_mode() {
             validate_progression(
@@ -670,7 +667,7 @@ pub(crate) fn parse_sos<T: ZByteReaderTrait>(
                 spec_start,
                 spec_end,
                 succ_high,
-                succ_low
+                succ_low,
             )?;
         }
 
@@ -711,9 +708,7 @@ pub(crate) fn parse_sos<T: ZByteReaderTrait>(
 }
 
 /// Parse the APP13 (IPTC) segment.
-pub(crate) fn parse_app13<T: ZByteReaderTrait>(
-    decoder: &mut JpegDecoder<T>
-) -> Result<(), DecodeErrors> {
+pub(crate) fn parse_app13<T: ZByteReaderTrait>(decoder: &mut JpegDecoder<T>) -> Result<(), DecodeErrors> {
     const IPTC_PREFIX: &[u8] = b"Photoshop 3.0\0";
     with_marker_body(decoder, |decoder, cursor| {
         let body = cursor.body();
@@ -733,9 +728,7 @@ pub(crate) fn parse_app13<T: ZByteReaderTrait>(
 }
 
 /// Parse Adobe App14 segment
-pub(crate) fn parse_app14<T: ZByteReaderTrait>(
-    decoder: &mut JpegDecoder<T>
-) -> Result<(), DecodeErrors> {
+pub(crate) fn parse_app14<T: ZByteReaderTrait>(decoder: &mut JpegDecoder<T>) -> Result<(), DecodeErrors> {
     with_marker_body(decoder, |decoder, cursor| {
         let body = cursor.body();
 
@@ -743,20 +736,14 @@ pub(crate) fn parse_app14<T: ZByteReaderTrait>(
         let transform = if body.len() >= 5 && &body[..5] == b"Adobe" {
             // Adobe segment must be at least 12 bytes of body (6 id + 5 ver/flags + 1 transform).
             if body.len() < 12 {
-                return Err(DecodeErrors::FormatStatic(
-                    "Too short of a length for App14 segment"
-                ));
+                return Err(DecodeErrors::FormatStatic("Too short of a length for App14 segment"));
             }
             // adobe id = 6, version/flags = 5, transform = 1
             let transform = body[11];
             // https://exiftool.org/TagNames/JPEG.html#Adobe
             match transform {
                 0..=2 => Some(transform),
-                _ => {
-                    return Err(DecodeErrors::Format(format!(
-                        "Unknown Adobe colorspace {transform}"
-                    )))
-                }
+                _ => return Err(DecodeErrors::Format(format!("Unknown Adobe colorspace {transform}"))),
             }
         } else {
             warn!("Not a valid Adobe APP14 Segment, skipping {} bytes", body.len());
@@ -774,9 +761,7 @@ pub(crate) fn parse_app14<T: ZByteReaderTrait>(
 /// Parse the APP1 segment
 ///
 /// This contains the exif tag
-pub(crate) fn parse_app1<T: ZByteReaderTrait>(
-    decoder: &mut JpegDecoder<T>
-) -> Result<(), DecodeErrors> {
+pub(crate) fn parse_app1<T: ZByteReaderTrait>(decoder: &mut JpegDecoder<T>) -> Result<(), DecodeErrors> {
     const XMP_NAMESPACE_PREFIX: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
     const EXTENDED_XMP_NAMESPACE_PREFIX: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
     const EXTENDED_XMP_GUID_SIZE: usize = 32;
@@ -789,7 +774,7 @@ pub(crate) fn parse_app1<T: ZByteReaderTrait>(
         Exif(Vec<u8>),
         Xmp(Vec<u8>),
         ExtendedXmp(ExtendedXmpSegment),
-        Unknown
+        Unknown,
     }
 
     with_marker_body(decoder, |decoder, cursor| {
@@ -798,8 +783,7 @@ pub(crate) fn parse_app1<T: ZByteReaderTrait>(
         let payload = if body.len() > 6 && &body[..6] == b"Exif\x00\x00" {
             trace!("Exif segment present");
             App1Payload::Exif(body[6..].to_vec())
-        } else if body.len() > XMP_NAMESPACE_PREFIX.len()
-            && &body[..XMP_NAMESPACE_PREFIX.len()] == XMP_NAMESPACE_PREFIX
+        } else if body.len() > XMP_NAMESPACE_PREFIX.len() && &body[..XMP_NAMESPACE_PREFIX.len()] == XMP_NAMESPACE_PREFIX
         {
             trace!("XMP Data Present");
             App1Payload::Xmp(body[XMP_NAMESPACE_PREFIX.len()..].to_vec())
@@ -814,13 +798,17 @@ pub(crate) fn parse_app1<T: ZByteReaderTrait>(
             let guid = rest[0..EXTENDED_XMP_GUID_SIZE].to_vec();
             let total_size_start = EXTENDED_XMP_GUID_SIZE;
             let total_size_end = total_size_start + EXTENDED_XMP_TOTAL_SIZE_SIZE;
-            let total_size =
-                u32::from_be_bytes(rest[total_size_start..total_size_end].try_into().unwrap());
+            let total_size = u32::from_be_bytes(rest[total_size_start..total_size_end].try_into().unwrap());
             let offset_start = total_size_end;
             let offset_end = offset_start + EXTENDED_XMP_OFFSET_SIZE;
             let offset = u32::from_be_bytes(rest[offset_start..offset_end].try_into().unwrap());
             let data = rest[EXTENDED_XMP_HEADER_SIZE..].to_vec();
-            App1Payload::ExtendedXmp(ExtendedXmpSegment { offset, total_size, guid, data })
+            App1Payload::ExtendedXmp(ExtendedXmpSegment {
+                offset,
+                total_size,
+                guid,
+                data,
+            })
         } else {
             warn!("Unknown format for APP1 tag, skipping");
             App1Payload::Unknown
@@ -844,9 +832,7 @@ pub(crate) fn parse_app1<T: ZByteReaderTrait>(
     })
 }
 
-pub(crate) fn parse_app2<T: ZByteReaderTrait>(
-    decoder: &mut JpegDecoder<T>
-) -> Result<(), DecodeErrors> {
+pub(crate) fn parse_app2<T: ZByteReaderTrait>(decoder: &mut JpegDecoder<T>) -> Result<(), DecodeErrors> {
     static HDR_META: &[u8] = b"urn:iso:std:iso:ts:21496:-1\0";
     static MPF_DATA: &[u8] = b"MPF\0";
     static ICC_PROFILE: &[u8] = b"ICC_PROFILE\0";
@@ -855,14 +841,13 @@ pub(crate) fn parse_app2<T: ZByteReaderTrait>(
         IccChunk(ICCChunk),
         GainMap(GainMapInfo),
         Mpf { offset: u64, data: Vec<u8> },
-        Unknown
+        Unknown,
     }
 
     with_marker_body(decoder, |decoder, cursor| {
         let body = cursor.body();
 
-        let payload = if body.len() > ICC_PROFILE.len() + 2 && &body[..ICC_PROFILE.len()] == ICC_PROFILE
-        {
+        let payload = if body.len() > ICC_PROFILE.len() + 2 && &body[..ICC_PROFILE.len()] == ICC_PROFILE {
             trace!("ICC Profile present");
             let rest = &body[ICC_PROFILE.len()..];
             let seq_no = rest[0];
@@ -877,7 +862,7 @@ pub(crate) fn parse_app2<T: ZByteReaderTrait>(
             App2Payload::IccChunk(ICCChunk {
                 seq_no,
                 num_markers,
-                data
+                data,
             })
         } else if body.len() > HDR_META.len() && &body[..HDR_META.len()] == HDR_META {
             trace!("Gain Map metadata found");
@@ -887,10 +872,8 @@ pub(crate) fn parse_app2<T: ZByteReaderTrait>(
                     // If gain map metadata length == 4 the body is just version words.
                     App2Payload::GainMap(GainMapInfo { data: Vec::new() })
                 }
-                n if n > 4 => App2Payload::GainMap(GainMapInfo {
-                    data: rest.to_vec()
-                }),
-                _ => App2Payload::Unknown
+                n if n > 4 => App2Payload::GainMap(GainMapInfo { data: rest.to_vec() }),
+                _ => App2Payload::Unknown,
             }
         } else if body.len() > MPF_DATA.len() && &body[..MPF_DATA.len()] == MPF_DATA {
             trace!("MPF Signature present");
@@ -900,7 +883,10 @@ pub(crate) fn parse_app2<T: ZByteReaderTrait>(
             let body_start_pos = decoder.stream.position()? - body.len() as u64;
             let mpf_offset = body_start_pos + MPF_DATA.len() as u64;
             let data = body[MPF_DATA.len()..].to_vec();
-            App2Payload::Mpf { offset: mpf_offset, data }
+            App2Payload::Mpf {
+                offset: mpf_offset,
+                data,
+            }
         } else {
             App2Payload::Unknown
         };
@@ -924,7 +910,7 @@ pub(crate) fn parse_app2<T: ZByteReaderTrait>(
 fn un_zig_zag<T>(a: &[T]) -> [i32; 64]
 where
     T: Default + Copy,
-    i32: core::convert::From<T>
+    i32: core::convert::From<T>,
 {
     let mut output = [i32::default(); 64];
 

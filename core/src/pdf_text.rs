@@ -191,14 +191,14 @@ fn letters_of(page: &Page<'_>, pdf: &Pdf) -> Vec<Letter> {
     letters.letters
 }
 
-fn read(path: &Path) -> Result<crate::pdf::Bytes, DecodeError> {
+pub(crate) fn read(path: &Path) -> Result<crate::pdf::Bytes, DecodeError> {
     if std::fs::metadata(path).map_err(unreadable)?.len() > MAX_BYTES {
         return Err(DecodeError::FileTooLarge(MAX_BYTES));
     }
     crate::pdf::bytes_of(path)
 }
 
-fn open(data: crate::pdf::Bytes) -> Result<Pdf, DecodeError> {
+pub(crate) fn open(data: crate::pdf::Bytes) -> Result<Pdf, DecodeError> {
     Pdf::new(std::sync::Arc::new(crate::pdf::Given(data)))
         .map_err(|e| unreadable(format!("the PDF cannot be read ({e:?})")))
 }

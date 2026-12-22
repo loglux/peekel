@@ -12,9 +12,10 @@
 //! nothing outside the file is ever opened (a path or an address in `<image>` gives nothing). Text is drawn with the fonts
 //! installed on the machine; where the font is missing, resvg picks another or draws nothing.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use image::RgbaImage;
 use resvg::{tiny_skia, usvg};
@@ -144,6 +145,29 @@ pub(crate) fn forget_fonts() {
     if let Ok(mut write) = FONTS.write() {
         *write = None;
     }
+}
+
+/// The installed families by their names in lower case, as the fonts spell them (`installed_family`), and the fonts they were read
+/// from (not kept alive here: after a reload the names are read again).
+type Families = (Weak<usvg::fontdb::Database>, HashMap<String, String>);
+static FAMILIES: Mutex<Option<Families>> = Mutex::new(None);
+
+/// The installed family named `name` (capitals do not matter, as CSS matches family names), as the fonts spell it, which `fontdb`
+/// needs (it compares names as they are); `None` when none is.
+pub(crate) fn installed_family(name: &str) -> Option<String> {
+    let db = fonts();
+    let mut guard = FAMILIES.lock().ok()?;
+    let current = guard
+        .as_ref()
+        .is_some_and(|(of, _)| std::ptr::eq(of.as_ptr(), Arc::as_ptr(&db)));
+    if !current {
+        let mut names = HashMap::new();
+        for (family, _) in db.faces().flat_map(|face| face.families.iter()) {
+            names.entry(family.to_lowercase()).or_insert_with(|| family.clone());
+        }
+        *guard = Some((Arc::downgrade(&db), names));
+    }
+    guard.as_ref()?.1.get(&name.trim().to_lowercase()).cloned()
 }
 
 /// The family `font-family` falls to when an SVG names none: a sans serif one that is installed.
@@ -551,6 +575,11 @@ pub fn render_exact(markup: &str) -> Result<RgbaImage, DecodeError> {
     draw_with(markup.as_bytes(), Size::Own, fonts(), default_family())
 }
 
+/// As [`render_exact`], with the fonts `fontdb` (those of the system with a book's own faces, `book_fonts::database_for`).
+pub(crate) fn render_exact_in(markup: &str, fontdb: Arc<usvg::fontdb::Database>) -> Result<RgbaImage, DecodeError> {
+    draw_with(markup.as_bytes(), Size::Own, fontdb, default_family())
+}
+
 /// Lines of text set in the font whose file is `font` (and in no other: only that one is known to the drawing), on a
 /// transparent area of `width` x `height` pixels, in the colour `ink` (a CSS colour); each line is (size in pixels, text).
 pub fn render_in_font(
@@ -601,7 +630,7 @@ struct Budget {
 /// first bytes and not by the name the drawing gives it, not above the pixel limits (read from the header, before anything is
 /// decoded). Anything else is taken for a drawing when `drawings` is true ([`inner_drawing`]); otherwise it gives nothing.
 fn embedded_pictures(budget: Arc<Budget>, drawings: bool) -> usvg::ImageHrefDataResolverFn<'static> {
-    Box::new(move |_mime, data, options| {
+    Box::new(move |_mime, data, options, resolvers| {
         let reader = image::ImageReader::new(std::io::Cursor::new(&data[..]))
             .with_guessed_format()
             .ok()?;
@@ -609,7 +638,7 @@ fn embedded_pictures(budget: Arc<Budget>, drawings: bool) -> usvg::ImageHrefData
             // not a picture: a drawing, or nothing that is read
             let drawing = looks_like_drawing(&data);
             let found = if drawing && drawings {
-                inner_drawing(&data, options, &budget)
+                inner_drawing(&data, options, resolvers, &budget)
             } else {
                 None
             };
@@ -641,6 +670,149 @@ fn embedded_pictures(budget: Arc<Budget>, drawings: bool) -> usvg::ImageHrefData
     })
 }
 
+/// Whether a picture of a book (an EPUB's `<img src="figure.svg">`, its cover) is a drawing: gzipped, or markup (`<` first, after a
+/// byte-order mark and white space) with the tag `<svg` near its start.
+pub(crate) fn is_drawing(data: &[u8]) -> bool {
+    let text = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
+    let start = text.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(text.len());
+    data.starts_with(&[0x1f, 0x8b]) || (text.get(start) == Some(&b'<') && looks_like_drawing(data))
+}
+
+/// The size a drawing declares on its root element, in CSS pixels, read from the start of its file (`head`) without parsing the
+/// drawing (a book may hold dozens of drawings of a megabyte or two, all sized when it is read): its `width` and `height` when
+/// they are lengths, else what its `viewBox` gives (one of them from the other by the box's proportions), else 300 x 150 (the size a
+/// browser gives an SVG that says none). `None` when the root element is not in `head`, or a gzipped head cannot be unpacked.
+pub(crate) fn declared_size(head: &[u8]) -> Option<(f32, f32)> {
+    let unpacked;
+    let head = if head.starts_with(&[0x1f, 0x8b]) {
+        use std::io::Read;
+        let mut text = Vec::new();
+        // a part of a gzip: what unpacks of it is enough for the root element
+        let _ = flate2::read::GzDecoder::new(head)
+            .take(256 * 1024)
+            .read_to_end(&mut text);
+        unpacked = text;
+        &unpacked[..]
+    } else {
+        head
+    };
+    let text = String::from_utf8_lossy(&head[..head.len().min(256 * 1024)]);
+    let tag = root_tag(&text)?;
+    let attribute = |name: &str| attribute_of(tag, name);
+    let length = |name: &str| attribute(name).and_then(|v| css_length(&v)).filter(|v| *v > 0.0);
+    let view: Option<(f32, f32)> = attribute("viewBox").and_then(|v| {
+        let n: Vec<f32> = v
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|p| !p.is_empty())
+            .filter_map(|p| p.parse().ok())
+            .collect();
+        (n.len() == 4 && n[2] > 0.0 && n[3] > 0.0 && n[2].is_finite() && n[3].is_finite()).then(|| (n[2], n[3]))
+    });
+    Some(match (length("width"), length("height"), view) {
+        (Some(w), Some(h), _) => (w, h),
+        (Some(w), None, Some((vw, vh))) => (w, w * vh / vw),
+        (None, Some(h), Some((vw, vh))) => (h * vw / vh, h),
+        (None, None, Some(view)) => view,
+        _ => (300.0, 150.0),
+    })
+}
+
+/// The text of the root `<svg ...>` tag of a drawing's markup, its attributes in it: past the prolog, comments and a doctype.
+fn root_tag(text: &str) -> Option<&str> {
+    let mut rest = text;
+    loop {
+        let at = rest.find('<')?;
+        rest = &rest[at..];
+        if let Some(after) = rest.strip_prefix("<!--") {
+            rest = &after[after.find("-->")? + 3..];
+        } else if rest.starts_with("<?") || rest.starts_with("<!") {
+            rest = &rest[rest.find('>')? + 1..];
+        } else {
+            break;
+        }
+    }
+    let name_end = rest[1..]
+        .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+        .map(|i| i + 1)?;
+    let name = &rest[1..name_end];
+    if name != "svg" && !name.ends_with(":svg") {
+        return None;
+    }
+    // the end of the tag, outside quoted values
+    let mut quote: Option<char> = None;
+    for (i, c) in rest.char_indices() {
+        match (quote, c) {
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(q), c) if c == q => quote = None,
+            (None, '>') => return Some(&rest[..i]),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The value of attribute `name` in the text of a tag.
+fn attribute_of(tag: &str, name: &str) -> Option<String> {
+    let mut rest = tag;
+    while let Some(at) = rest.find(name) {
+        let before = rest[..at].chars().last();
+        let after = rest[at + name.len()..].trim_start();
+        rest = &rest[at + name.len()..];
+        if !before.is_some_and(char::is_whitespace) {
+            continue;
+        }
+        let Some(value) = after.strip_prefix('=') else { continue };
+        let value = value.trim_start();
+        let quote = value.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+        let inner = &value[1..];
+        return Some(inner[..inner.find(quote)?].to_string());
+    }
+    None
+}
+
+/// A CSS length in pixels (`12`, `12px`, `9pt`, `2cm`, `1in`, `1em` as 16 px); `None` for a share (`100%`) or what is no length.
+fn css_length(value: &str) -> Option<f32> {
+    let value = value.trim();
+    let split = value
+        .find(|c: char| c.is_ascii_alphabetic() || c == '%')
+        .unwrap_or(value.len());
+    let number: f32 = value[..split].trim().parse().ok()?;
+    let per = match value[split..].trim() {
+        "" | "px" => 1.0,
+        "pt" => 4.0 / 3.0,
+        "pc" => 16.0,
+        "in" => 96.0,
+        "cm" => 96.0 / 2.54,
+        "mm" => 96.0 / 25.4,
+        "em" => 16.0,
+        _ => return None,
+    };
+    Some(number * per).filter(|v| v.is_finite())
+}
+
+/// A drawing of a book (an EPUB's picture, [`is_drawing`]) drawn at exactly `size` pixels, within the limits of a drawing in a file
+/// (its size, its nesting, its entities, the pictures stored in it; nothing outside it is opened).
+pub(crate) fn render_data(data: &[u8], size: (u32, u32)) -> Result<RgbaImage, DecodeError> {
+    if data.len() as u64 > MAX_BYTES {
+        return Err(DecodeError::TooLarge);
+    }
+    let data = unpack(data.to_vec())?;
+    let depth = nesting(&data);
+    if depth > MAX_DEPTH {
+        return Err(unreadable(format!("the SVG is nested too deeply ({depth} levels)")));
+    }
+    let (width, height) = (size.0.max(1), size.1.max(1));
+    if u64::from(width) * u64::from(height) > MAX_PART_PIXELS {
+        return Err(DecodeError::TooLarge);
+    }
+    draw_on_thread("svg", "the SVG could not be drawn", || {
+        let (tree, _) = parse(&data, fonts(), default_family())?;
+        let own = tree.size();
+        let transform = tiny_skia::Transform::from_scale(width as f32 / own.width(), height as f32 / own.height());
+        draw_tree(&tree, (width, height), transform)
+    })
+}
+
 /// Whether bytes stored in a drawing are a drawing: gzipped, or the tag `<svg` near the start.
 fn looks_like_drawing(data: &[u8]) -> bool {
     data.starts_with(&[0x1f, 0x8b]) || data[..data.len().min(4096)].windows(4).any(|w| w == b"<svg")
@@ -649,7 +821,7 @@ fn looks_like_drawing(data: &[u8]) -> bool {
 /// The resolver of the pictures and drawings a drawing names by a path or an address: nothing is opened, each one is counted.
 fn linked(budget: &Arc<Budget>) -> usvg::ImageHrefStringResolverFn<'static> {
     let budget = Arc::clone(budget);
-    Box::new(move |_, _| {
+    Box::new(move |_, _, _| {
         budget.linked.fetch_add(1, Ordering::Relaxed);
         None
     })
@@ -658,7 +830,12 @@ fn linked(budget: &Arc<Budget>) -> usvg::ImageHrefStringResolverFn<'static> {
 /// A drawing stored in a drawing (`<image>` with an SVG in a `data:` URL, gzipped or not), parsed with the limits of a file:
 /// unpacked within what is left of the budget, its tags nested no deeper than the budget's depth, its entities checked; its own
 /// pictures resolved, but not a drawing inside it (one level only), and never a path or an address.
-fn inner_drawing(data: &[u8], options: &usvg::Options, budget: &Arc<Budget>) -> Option<usvg::ImageKind> {
+fn inner_drawing(
+    data: &[u8],
+    options: &usvg::Options,
+    resolvers: &usvg::Resolvers,
+    budget: &Arc<Budget>,
+) -> Option<usvg::ImageKind> {
     let left = MAX_UNPACKED.saturating_sub(budget.text.load(Ordering::Relaxed));
     let text = unpack_within(data.to_vec(), left).ok()?;
     let length = text.len() as u64;
@@ -669,15 +846,20 @@ fn inner_drawing(data: &[u8], options: &usvg::Options, budget: &Arc<Budget>) -> 
         return None;
     }
     let inner = usvg::Options {
-        fontdb: Arc::clone(&options.fontdb),
         font_family: options.font_family.clone(),
-        image_href_resolver: usvg::ImageHrefResolver {
+        ..usvg::Options::default()
+    };
+    // the fonts of the outer drawing; its pictures resolved again, but not a drawing
+    let inner_resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
             resolve_data: embedded_pictures(Arc::clone(budget), false),
             resolve_string: linked(budget),
         },
-        ..usvg::Options::default()
+        font: resolvers.font,
     };
-    usvg::Tree::from_data(&text, &inner).ok().map(usvg::ImageKind::SVG)
+    usvg::Tree::from_data(&text, &inner, &inner_resolvers)
+        .ok()
+        .map(usvg::ImageKind::SVG)
 }
 
 /// The parsed drawing, with the entities checked first and only what is stored in it resolved; and what was not.
@@ -696,17 +878,22 @@ fn parse(
         pictures: AtomicUsize::new(0),
     });
     let options = usvg::Options {
-        fontdb,
         font_family,
+        ..usvg::Options::default()
+    };
+    // the fonts read once for the process (`fonts`), not read again: usvg only indexes their faces, and only when the drawing
+    // has text
+    let fonts = usvg::FontdbResolver::new(move || fontdb);
+    let resolvers = usvg::Resolvers {
         // a drawing is no reason to open another file (a path, a share that asks for a login): only the pictures and the
         // drawings stored in the file are resolved, each within the limits
-        image_href_resolver: usvg::ImageHrefResolver {
+        image_href: usvg::ImageHrefResolver {
             resolve_data: embedded_pictures(Arc::clone(&budget), true),
             resolve_string: linked(&budget),
         },
-        ..usvg::Options::default()
+        font: &fonts,
     };
-    let tree = usvg::Tree::from_data(data, &options).map_err(unreadable)?;
+    let tree = usvg::Tree::from_data(data, &options, &resolvers).map_err(unreadable)?;
     let size = tree.size();
     if !(size.width() > 0.0 && size.height() > 0.0) {
         return Err(DecodeError::Unreadable("the SVG has no size".to_string()));
@@ -741,7 +928,7 @@ fn draw_tree(tree: &usvg::Tree, size: (u32, u32), transform: tiny_skia::Transfor
     let count = if has_filters(tree.root()) {
         1
     } else {
-        bands(size.1, std::thread::available_parallelism().map_or(1, usize::from))
+        bands(size.1, crate::guard::threads(size.1 as usize))
     };
     draw_in_bands(tree, size, transform, count)
 }
@@ -762,23 +949,26 @@ fn draw_in_bands(
         .map(|i| (i * step, ((i + 1) * step).min(height)))
         .filter(|(top, bottom)| top < bottom)
         .collect();
+    // each band on a thread of its own; one no thread could be had for (`guard::spawn_scoped_worker`: none left in the stacks'
+    // budget) drawn here, after the others
     let drawn: Vec<Result<RgbaImage, DecodeError>> = std::thread::scope(|scope| {
         let handles: Vec<_> = parts
             .iter()
             .map(|&rows| {
-                std::thread::Builder::new()
-                    .name("svg band".to_string())
-                    .stack_size(crate::guard::STACK)
-                    .spawn_scoped(scope, move || draw_band(tree, width, rows, transform))
+                crate::guard::spawn_scoped_worker(scope, "svg band", move || draw_band(tree, width, rows, transform))
+                    .ok()
             })
             .collect();
         handles
             .into_iter()
-            .map(|handle| match handle {
-                Ok(handle) => handle
+            .zip(&parts)
+            .map(|(handle, &rows)| match handle {
+                Some(handle) => handle
                     .join()
-                    .unwrap_or_else(|_| Err(unreadable("the SVG could not be drawn"))),
-                Err(e) => Err(unreadable(e)),
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| Err(unreadable("the SVG could not be drawn"))),
+                None => draw_band(tree, width, rows, transform),
             })
             .collect()
     });
@@ -1458,5 +1648,51 @@ mod tests {
         for name in ["a.png", "svg", "a.svg.txt", "a"] {
             assert!(!is_svg(Path::new(name)), "{name}");
         }
+    }
+
+    /// The size a book's drawing declares, read from its start: lengths in their units, the box's proportions for a side not given,
+    /// past a prolog, a comment and a doctype; 300 x 150 when it says nothing; a share (`100%`) is no length.
+    #[test]
+    fn a_drawings_declared_size_is_read_from_its_start() {
+        let size = |svg: &str| declared_size(svg.as_bytes());
+        assert_eq!(
+            size(r#"<svg viewBox="0 0 741 1089"><path d="M0 0"/></svg>"#),
+            Some((741.0, 1089.0))
+        );
+        assert_eq!(
+            size(r#"<svg width="2in" height="72pt" viewBox="0 0 10 10">"#),
+            Some((192.0, 96.0))
+        );
+        assert_eq!(size(r#"<svg width="200" viewBox="0,0,100,50">"#), Some((200.0, 100.0)));
+        assert_eq!(
+            size(r#"<svg width="100%" height="100%" viewBox="0 0 1400 2100">"#),
+            Some((1400.0, 2100.0))
+        );
+        assert_eq!(
+            size(r#"<svg stroke-width="9" width="30px" height="40">"#),
+            Some((30.0, 40.0))
+        );
+        assert_eq!(
+            size(
+                "\u{FEFF}<?xml version=\"1.0\"?>\n<!-- made by hand -->\n<!DOCTYPE svg>\n<svg:svg height='5mm' width=\"10mm\">"
+            ),
+            Some((96.0 / 25.4 * 10.0, 96.0 / 25.4 * 5.0))
+        );
+        assert_eq!(size("<svg>"), Some((300.0, 150.0)));
+        assert_eq!(size("<html><svg width=\"10\" height=\"10\">"), None);
+        assert_eq!(size(r#"<svg width="10" height="10""#), None);
+        assert!(is_drawing(b"  <svg/>") && !is_drawing(b"\x89PNG <svg") && !is_drawing(b"text <svg"));
+    }
+
+    /// A book's drawing drawn at the size asked, within the limits; a drawing that is not one gives an error, not a panic.
+    #[test]
+    fn a_books_drawing_is_drawn_at_its_size() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="5" fill="#c00"/></svg>"##;
+        let image = render_data(svg, (40, 40)).expect("drawn");
+        assert_eq!(image.dimensions(), (40, 40));
+        assert_eq!(image.get_pixel(20, 5).0, [204, 0, 0, 255]);
+        assert_eq!(image.get_pixel(20, 35).0[3], 0);
+        assert!(render_data(b"<svg", (10, 10)).is_err());
+        assert!(render_data(svg, (100_000, 100_000)).is_err());
     }
 }

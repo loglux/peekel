@@ -1,0 +1,17 @@
+# MathML, read and (in later steps) laid out by our own code, to MathML Core with the MathML 3 legacy that EPUB books carry.
+# No dependency on peekel-core and none on any other crate: the caller hands in the markup as events and, later, the math font's
+# bytes; the crate could move to a repository of its own as it is. math/ARCHITECTURE.md has the layers, the authorities and the plan.
+[package]
+name = "peekel-math"
+description = "MathML read into a MathML Core tree within limits, the MathML 3 legacy rewritten, and a linear text of a formula"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

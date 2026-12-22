@@ -17,7 +17,7 @@ use core::cmp::Ordering;
 ///
 /// This allows us to comfortably support a wide variety of images
 /// e.g 10 bit av1, 16 bit png and ppm.
-#[derive(Copy, Clone, Debug, Eq, PartialEq,Default)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Default)]
 #[non_exhaustive]
 pub enum BitDepth {
     /// U8 bit depth.
@@ -76,7 +76,6 @@ impl BitType {
         }
     }
 }
-
 
 impl core::cmp::PartialOrd for BitType {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {

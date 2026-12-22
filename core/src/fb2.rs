@@ -82,16 +82,41 @@ pub(crate) fn decode_text(data: &[u8]) -> Result<String, DecodeError> {
                 .collect());
         }
     }
-    let encoding = declared_encoding(data).unwrap_or_else(|| "utf-8".to_string());
+    let encoding = declared_encoding(data).unwrap_or_else(|| guessed_encoding(data).to_string());
     decode_as(data, &encoding)
 }
 
-/// `data` (with no byte order mark) in the encoding named `encoding` (lower case): UTF-8, Windows-1251 or ISO-8859-1; another is an
-/// error that names it.
+/// The encoding of a file that declares none (XML then says UTF-8): UTF-8 when its bytes are UTF-8, or mostly so (a byte spoilt
+/// here and there stays a replacement mark); else, when it has Cyrillic letters of a single-byte encoding, Windows-1251 or KOI8-R.
+///
+/// Both put the Russian letters in 0xC0 to 0xFF, the capitals and the small letters in opposite halves: Windows-1251 the small
+/// ones in 0xE0 to 0xFF, KOI8-R in 0xC0 to 0xDF. Running text has far more small letters than capitals, so the half that has more
+/// of these bytes tells the encoding (equal counts go to Windows-1251, the common one). A file with no such bytes stays UTF-8.
+fn guessed_encoding(data: &[u8]) -> &'static str {
+    let (mut good, mut bad) = (0usize, 0usize);
+    for chunk in data.utf8_chunks() {
+        good += chunk.valid().chars().filter(|c| !c.is_ascii()).count();
+        bad += chunk.invalid().len();
+    }
+    if bad == 0 || good >= bad {
+        return "utf-8";
+    }
+    let low = data.iter().filter(|&&b| (0xC0..=0xDF).contains(&b)).count();
+    let high = data.iter().filter(|&&b| b >= 0xE0).count();
+    match (low, high) {
+        (0, 0) => "utf-8",
+        (low, high) if low > high => "koi8-r",
+        _ => "windows-1251",
+    }
+}
+
+/// `data` (with no byte order mark) in the encoding named `encoding` (lower case): UTF-8, Windows-1251, KOI8-R or ISO-8859-1;
+/// another is an error that names it.
 pub(crate) fn decode_as(data: &[u8], encoding: &str) -> Result<String, DecodeError> {
     match encoding {
         "utf-8" | "utf8" => Ok(String::from_utf8_lossy(data).into_owned()),
         "windows-1251" | "cp1251" | "cp-1251" | "win-1251" => Ok(data.iter().map(|&b| cp1251(b)).collect()),
+        "koi8-r" | "koi8r" | "koi8" | "cp20866" => Ok(data.iter().map(|&b| koi8r(b)).collect()),
         "iso-8859-1" | "latin1" | "latin-1" => Ok(data.iter().map(|&b| char::from(b)).collect()),
         other => Err(unreadable(format!("the encoding {other} is not read"))),
     }
@@ -133,6 +158,32 @@ fn cp1251(b: u8) -> char {
     char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER)
 }
 
+/// The characters of KOI8-R (RFC 1489) from 0x80 to 0xBF: lines and blocks for drawing boxes, a few signs, ё and Ё.
+const KOI8R_HIGH: [u16; 64] = [
+    0x2500, 0x2502, 0x250C, 0x2510, 0x2514, 0x2518, 0x251C, 0x2524, 0x252C, 0x2534, 0x253C, 0x2580, 0x2584, 0x2588,
+    0x258C, 0x2590, 0x2591, 0x2592, 0x2593, 0x2320, 0x25A0, 0x2219, 0x221A, 0x2248, 0x2264, 0x2265, 0x00A0, 0x2321,
+    0x00B0, 0x00B2, 0x00B7, 0x00F7, 0x2550, 0x2551, 0x2552, 0x0451, 0x2553, 0x2554, 0x2555, 0x2556, 0x2557, 0x2558,
+    0x2559, 0x255A, 0x255B, 0x255C, 0x255D, 0x255E, 0x255F, 0x2560, 0x2561, 0x0401, 0x2562, 0x2563, 0x2564, 0x2565,
+    0x2566, 0x2567, 0x2568, 0x2569, 0x256A, 0x256B, 0x256C, 0x00A9,
+];
+
+/// The small letters of KOI8-R from 0xC0 to 0xDF (in the order of the Latin letters they sound like); from 0xE0 the same capitals.
+const KOI8R_LETTERS: [u16; 32] = [
+    0x044E, 0x0430, 0x0431, 0x0446, 0x0434, 0x0435, 0x0444, 0x0433, 0x0445, 0x0438, 0x0439, 0x043A, 0x043B, 0x043C,
+    0x043D, 0x043E, 0x043F, 0x044F, 0x0440, 0x0441, 0x0442, 0x0443, 0x0436, 0x0432, 0x044C, 0x044B, 0x0437, 0x0448,
+    0x044D, 0x0449, 0x0447, 0x044A,
+];
+
+fn koi8r(b: u8) -> char {
+    let code = match b {
+        0x00..=0x7F => u32::from(b),
+        0x80..=0xBF => u32::from(KOI8R_HIGH[usize::from(b - 0x80)]),
+        0xC0..=0xDF => u32::from(KOI8R_LETTERS[usize::from(b - 0xC0)]),
+        _ => u32::from(KOI8R_LETTERS[usize::from(b - 0xE0)]) - 0x20,
+    };
+    char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER)
+}
+
 /// The text of a node, its white space made single spaces.
 pub(crate) fn plain_text(node: Node<'_, '_>) -> String {
     let text: String = node
@@ -144,23 +195,63 @@ pub(crate) fn plain_text(node: Node<'_, '_>) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// What a reader makes of a cell of a table (`table_of`): its paragraphs, and the lines of its sides and its background its book gives
+/// (an EPUB's style sheets; an FB2 gives none).
+pub(crate) struct CellRead {
+    pub(crate) paragraphs: Vec<Vec<Span>>,
+    /// The blocks the reader made of it (an EPUB's), kept for the cell's layout as a box (`book::Cell::blocks`); none: its
+    /// paragraphs stand for them.
+    pub(crate) blocks: Vec<Block>,
+    pub(crate) edges: [Option<book::Edge>; 4],
+    pub(crate) shade: Option<[u8; 3]>,
+}
+
+impl CellRead {
+    /// Paragraphs only, no lines or background of the book's.
+    pub(crate) fn plain(paragraphs: Vec<Vec<Span>>) -> Self {
+        CellRead {
+            paragraphs,
+            blocks: Vec::new(),
+            edges: [None; 4],
+            shade: None,
+        }
+    }
+}
+
 /// The most rows of a table read, and the most a cell spans; a table of more is cut there.
 const MAX_ROWS: usize = 5000;
 const MAX_SPAN: usize = 1000;
 
 /// A table of an FB2, an EPUB or a page of HTML (`<table>`): its rows in order (those of a table inside a cell are that cell's text),
-/// the cells of each (`td`, `th`) with their text, `colspan` and `rowspan`; a row of `<thead>`, or of header cells only, is a row of
-/// its header. A cell's paragraphs and line breaks (`p`, `div`, `li`, `br`, ...) start new lines of it.
-pub(crate) fn table_of(node: Node<'_, '_>, left: f32) -> book::Table {
+/// the cells of each (`td`, `th`) with their paragraphs as `paragraphs` reads them from the cell's node (`cell_paragraphs` for an
+/// FB2, the reader's own for an EPUB), `colspan` and `rowspan`; a row of `<thead>`, or of header cells only, is a row of its header.
+/// A cell's `align` and `valign` (FB2's, and HTML's old attributes), or its row's, place its lines; a style sheet's `text-align` is
+/// not read here. At most `MAX_ROWS` rows and `book::MAX_CELLS` cells are read.
+pub(crate) fn table_of<'a, 'i>(
+    node: Node<'a, 'i>,
+    left: f32,
+    mut paragraphs: impl FnMut(Node<'a, 'i>) -> CellRead,
+) -> book::Table {
     let own = |n: &Node<'_, '_>| n.ancestors().skip(1).find(|a| a.tag_name().name() == "table") == Some(node);
+    let mut cells_left = book::MAX_CELLS;
     let rows = node
         .descendants()
         .filter(|n| n.is_element() && n.tag_name().name() == "tr" && own(n))
         .take(MAX_ROWS)
-        .map(|row| {
-            let cells: Vec<book::Cell> = row
+        .map_while(|row| {
+            let found: Vec<Node<'a, 'i>> = row
                 .children()
                 .filter(|c| c.is_element() && matches!(c.tag_name().name(), "td" | "th"))
+                .collect();
+            // a row past the most cells of a table is left out, and those after it
+            cells_left = cells_left.checked_sub(found.len())?;
+            Some((row, found))
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|(row, found)| {
+            let cells: Vec<book::Cell> = found
+                .into_iter()
                 .map(|c| {
                     let span = |name: &str| {
                         crate::xml::attr(c, name)
@@ -181,12 +272,38 @@ pub(crate) fn table_of(node: Node<'_, '_>, left: f32) -> book::Table {
                                     .any(|a| matches!(a.tag_name().name(), "b" | "strong"))
                             })
                     };
+                    let read = paragraphs(c);
+                    let paragraphs = book::Cell::limited(read.paragraphs);
+                    let blocks = if read.blocks.is_empty() {
+                        None
+                    } else {
+                        book::Cell::kept_blocks(read.blocks)
+                    }
+                    .unwrap_or_else(|| book::Cell::blocks_of(&paragraphs));
+                    let align = |v: &str| match v {
+                        "left" => Some(book::Align::Left),
+                        "center" | "centre" => Some(book::Align::Center),
+                        "right" => Some(book::Align::Right),
+                        "justify" => Some(book::Align::Justify),
+                        _ => None,
+                    };
+                    let valign = |v: &str| match v {
+                        "top" => Some(book::VAlign::Top),
+                        "middle" | "center" => Some(book::VAlign::Middle),
+                        "bottom" => Some(book::VAlign::Bottom),
+                        _ => None,
+                    };
                     book::Cell {
-                        text: cell_text(c),
+                        paragraphs,
+                        blocks,
                         columns: span("colspan"),
                         rows: span("rowspan"),
                         head,
                         bold,
+                        align: said([c, row], "align", align),
+                        valign: said([c, row], "valign", valign).unwrap_or_default(),
+                        edges: read.edges,
+                        shade: read.shade,
                     }
                 })
                 .collect();
@@ -197,42 +314,90 @@ pub(crate) fn table_of(node: Node<'_, '_>, left: f32) -> book::Table {
             }
         })
         .collect();
-    book::Table { rows, left }
+    book::Table {
+        rows,
+        left,
+        ..book::Table::default()
+    }
 }
 
-/// The text of a cell, its white space made single spaces, a line of its own for each of its paragraphs and line breaks.
-fn cell_text(node: Node<'_, '_>) -> String {
-    let mut out = String::new();
-    for n in node.descendants().skip(1) {
-        if n.is_text() {
-            // the pieces of a line follow each other as they are (`word<b>s</b>` is one word)
-            out.push_str(n.text().unwrap_or(""));
-        } else if n.is_element()
-            && matches!(
-                n.tag_name().name(),
-                "p" | "div"
-                    | "br"
-                    | "li"
-                    | "tr"
-                    | "h1"
-                    | "h2"
-                    | "h3"
-                    | "h4"
-                    | "h5"
-                    | "h6"
-                    | "pre"
-                    | "blockquote"
-                    | "empty-line"
-            )
-        {
-            out.push('\n');
+/// The value of attribute `name` that `known` knows (given it trimmed, in lower case) of the first of `nodes` that gives one: a
+/// cell's own `align`, else its row's.
+fn said<T>(nodes: [Node<'_, '_>; 2], name: &str, known: impl Fn(&str) -> Option<T>) -> Option<T> {
+    nodes
+        .into_iter()
+        .find_map(|n| crate::xml::attr(n, name).and_then(|v| known(&v.trim().to_ascii_lowercase())))
+}
+
+/// The paragraphs of an FB2's cell: its text in the looks of the elements it is in, as a paragraph's (`Reader::spans`: `strong`,
+/// `emphasis`, `code`, `sup`, `sub`, `strikethrough`, a note's link), a new paragraph at each paragraph or line break inside it (`p`,
+/// `br`, `empty-line`, a row of a table inside it, ...); a picture in it is left out. Deeper than `MAX_DEPTH`, an element's text is
+/// read plain.
+pub(crate) fn cell_paragraphs(node: Node<'_, '_>) -> Vec<Vec<Span>> {
+    let mut out: Vec<Vec<Span>> = vec![Vec::new()];
+    cell_spans(node, &Span::default(), &mut out, 0);
+    out
+}
+
+fn cell_spans(node: Node<'_, '_>, base: &Span, out: &mut Vec<Vec<Span>>, depth: usize) {
+    let add = |out: &mut Vec<Vec<Span>>, text: &str, style: &Span| {
+        let Some(paragraph) = out.last_mut() else {
+            return;
+        };
+        match paragraph.last_mut() {
+            Some(last) if same_style(last, style) => last.text.push_str(text),
+            _ => paragraph.push(Span {
+                text: text.to_string(),
+                ..style.clone()
+            }),
         }
+    };
+    for c in node.children() {
+        if c.is_text() {
+            // the pieces of a line follow each other as they are (`word<b>s</b>` is one word)
+            add(out, c.text().unwrap_or(""), base);
+            continue;
+        }
+        if !c.is_element() {
+            continue;
+        }
+        let name = c.tag_name().name();
+        if matches!(
+            name,
+            "p" | "div"
+                | "br"
+                | "li"
+                | "tr"
+                | "h1"
+                | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "pre"
+                | "blockquote"
+                | "empty-line"
+        ) {
+            out.push(Vec::new());
+        }
+        if depth >= MAX_DEPTH {
+            add(out, &plain_text(c), base);
+            continue;
+        }
+        let mut style = base.clone();
+        match name {
+            "strong" => style.bold = true,
+            "emphasis" => style.italic = !base.italic,
+            "code" => style.mono = true,
+            "sup" => style.raised = true,
+            "sub" => style.lowered = true,
+            "strikethrough" => style.strike = true,
+            "a" if attr(c, "type") == Some("note") => style.raised = true,
+            "image" | "binary" => continue,
+            _ => {}
+        }
+        cell_spans(c, &style, out, depth + 1);
     }
-    out.split('\n')
-        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 /// What reading a book has made, and the pictures it may still decode.
@@ -250,6 +415,36 @@ impl<'a, 'i> Reader<'a, 'i> {
         }
     }
 
+    /// A box opens (`Block::Open`), set in by `left` and `right` points from the one it is in: the layout gives its paragraphs
+    /// their insets (`book::Builder::insets_of`), as an EPUB's.
+    fn open(&mut self, left: f32, right: f32) {
+        self.push(Block::Open(Box::new(book::BoxStyle {
+            margin: [0.0, right, 0.0, left],
+            ..book::BoxStyle::default()
+        })));
+    }
+
+    fn close(&mut self) {
+        self.push(Block::Close);
+    }
+
+    /// Into the box of a run of paragraphs set in by `left` and `right` (`boxed`, whether it is open), opened at the run's first;
+    /// what FB2 sets as on the page (an epigraph's author, a subtitle, a title, a citation in an epigraph) stands outside it
+    /// (`unboxed`), as the paragraphs' own insets had it. A citation's author is inside its citation's box.
+    fn boxed(&mut self, open: &mut bool, left: f32, right: f32) {
+        if !*open {
+            self.open(left, right);
+            *open = true;
+        }
+    }
+
+    fn unboxed(&mut self, open: &mut bool) {
+        if *open {
+            self.close();
+            *open = false;
+        }
+    }
+
     /// The picture a link (`#cover.jpg`) leads to, decoded once; `None` when there is none or it cannot be read, or the limits are met.
     fn picture(&mut self, href: &str) -> Option<Picture> {
         let id = href.trim().trim_start_matches('#');
@@ -264,24 +459,17 @@ impl<'a, 'i> Reader<'a, 'i> {
         })
     }
 
-    /// The spans of a paragraph: its text, with the styles of the elements it is in.
-    fn spans(node: Node<'_, '_>, base: &Span, out: &mut Vec<Span>) {
+    /// The pieces of a paragraph: its text, with the styles of the elements it is in, and the pictures in it (`image` inside a `p`).
+    fn spans<'n>(node: Node<'n, '_>, base: &Span, out: &mut Vec<Inline<'n>>) {
         for c in node.children() {
             if c.is_text() {
                 if let Some(text) = c.text() {
                     match out.last_mut() {
-                        Some(last)
-                            if last.bold == base.bold
-                                && last.italic == base.italic
-                                && last.mono == base.mono
-                                && last.raised == base.raised =>
-                        {
-                            last.text.push_str(text);
-                        }
-                        _ => out.push(Span {
+                        Some(Inline::Text(last)) if same_style(last, base) => last.text.push_str(text),
+                        _ => out.push(Inline::Text(Span {
                             text: text.to_string(),
                             ..base.clone()
-                        }),
+                        })),
                     }
                 }
                 continue;
@@ -295,19 +483,97 @@ impl<'a, 'i> Reader<'a, 'i> {
                 "emphasis" => style.italic = !base.italic,
                 "code" => style.mono = true,
                 "sup" => style.raised = true,
-                "a" if attr(c, "type") == Some("note") => style.raised = true,
-                "image" => continue,
+                "sub" => style.lowered = true,
+                "strikethrough" => style.strike = true,
+                "a" => {
+                    let note = attr(c, "type") == Some("note");
+                    style.raised |= note;
+                    if let Some(to) = attr(c, "href").map(str::trim).filter(|h| !h.is_empty()) {
+                        style.link = Some(std::sync::Arc::new(book::Link { to: to.into(), note }));
+                    }
+                }
+                "image" => {
+                    if let Some(href) = attr(c, "href") {
+                        out.push(Inline::Picture(href));
+                    }
+                    continue;
+                }
                 _ => {}
             }
             Self::spans(c, &style, out);
         }
     }
 
+    /// A paragraph in `style`. A picture inside it is laid out as EPUB's `img` inside a paragraph is: the text before it ends a
+    /// paragraph, the picture follows as a block, and the text after it goes on as a paragraph with no indent (a paragraph of a
+    /// picture alone is that picture). A paragraph whose text is all `code` (`<p><code>  a line</code></p>`, as converters write a
+    /// listing a line a paragraph) is a line of code, as an EPUB's `pre`: left, not stretched nor hyphenated, no indent, its spaces kept.
     fn paragraph(&mut self, node: Node<'_, '_>, style: Style) {
+        let mut pieces = Vec::new();
+        Self::spans(node, &Span::default(), &mut pieces);
+        let texts = || {
+            pieces.iter().filter_map(|p| match p {
+                Inline::Text(s) if !s.text.trim().is_empty() => Some(s),
+                _ => None,
+            })
+        };
+        let code = !style.keep
+            && pieces.iter().all(|p| matches!(p, Inline::Text(_)))
+            && texts().next().is_some()
+            && texts().all(|s| s.mono);
+        if code {
+            let text: String = pieces
+                .iter()
+                .filter_map(|p| match p {
+                    Inline::Text(s) => Some(s.text.as_str()),
+                    Inline::Picture(_) => None,
+                })
+                .collect();
+            let style = Style {
+                align: book::Align::Left,
+                loose: false,
+                indent: false,
+                indent_by: None,
+                code: true,
+                ..style
+            };
+            for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                self.push(Block::Paragraph {
+                    spans: vec![Span {
+                        text: crate::epub::code_text(line.trim_end()),
+                        mono: true,
+                        ..Span::default()
+                    }],
+                    style: style.clone(),
+                });
+            }
+            return;
+        }
+        let mut style = style;
         let mut spans = Vec::new();
-        Self::spans(node, &Span::default(), &mut spans);
-        if spans.iter().any(|s| !s.text.trim().is_empty()) {
-            self.push(Block::Paragraph { spans, style });
+        // each picture, and the end, closes the text before it
+        for piece in pieces.into_iter().map(Some).chain([None]) {
+            let href = match piece {
+                Some(Inline::Text(span)) => {
+                    spans.push(span);
+                    continue;
+                }
+                Some(Inline::Picture(href)) => Some(href),
+                None => None,
+            };
+            if spans.iter().any(|s: &Span| !s.text.trim().is_empty()) {
+                self.push(Block::Paragraph {
+                    spans: std::mem::take(&mut spans),
+                    style: style.clone(),
+                });
+                style.indent = false;
+            }
+            spans.clear();
+            if let Some(href) = href {
+                let image = self.picture(href);
+                self.push(Block::Picture(image, book::Fit::default()));
+                style.indent = false;
+            }
         }
     }
 
@@ -321,7 +587,7 @@ impl<'a, 'i> Reader<'a, 'i> {
         }
     }
 
-    /// The lines of a poem: its title, its stanzas (their lines set in), the author and the date.
+    /// The lines of a poem: its title, its stanzas (their lines a box set in by `left` points), the author and the date.
     fn poem(&mut self, node: Node<'_, '_>, left: f32, italic: bool) {
         for c in node.children().filter(|c| c.is_element()) {
             match c.tag_name().name() {
@@ -329,19 +595,30 @@ impl<'a, 'i> Reader<'a, 'i> {
                 "epigraph" => self.epigraph(c),
                 "stanza" => {
                     self.push(Block::Space(SIZE * 0.6));
+                    let mut open = false;
                     for line in c.children().filter(|l| l.is_element()) {
                         match line.tag_name().name() {
-                            "title" => self.title(line, 3),
-                            "subtitle" => self.paragraph(line, centred()),
-                            _ => self.paragraph(
-                                line,
-                                Style {
-                                    italic,
-                                    ..Style::verse(left + SIZE * 3.0)
-                                },
-                            ),
+                            "title" => {
+                                self.unboxed(&mut open);
+                                self.title(line, 3);
+                            }
+                            "subtitle" => {
+                                self.unboxed(&mut open);
+                                self.paragraph(line, centred());
+                            }
+                            _ => {
+                                self.boxed(&mut open, left, 0.0);
+                                self.paragraph(
+                                    line,
+                                    Style {
+                                        italic,
+                                        ..Style::verse()
+                                    },
+                                );
+                            }
                         }
                     }
+                    self.unboxed(&mut open);
                 }
                 "text-author" | "date" => self.paragraph(c, signed()),
                 _ => {}
@@ -353,57 +630,96 @@ impl<'a, 'i> Reader<'a, 'i> {
     /// An epigraph: in italics, set in to the right, its author under it.
     fn epigraph(&mut self, node: Node<'_, '_>) {
         let left = book::PAGE.0 * 0.3;
+        let mut open = false;
         for c in node.children().filter(|c| c.is_element()) {
             match c.tag_name().name() {
-                "p" => self.paragraph(
-                    c,
-                    Style {
-                        italic: true,
-                        ..Style::verse(left)
-                    },
-                ),
-                "poem" => self.poem(c, left - SIZE * 3.0, true),
-                "cite" => self.cite(c),
+                "p" => {
+                    self.boxed(&mut open, left, 0.0);
+                    self.paragraph(
+                        c,
+                        Style {
+                            italic: true,
+                            ..Style::verse()
+                        },
+                    );
+                }
+                // its lines where the epigraph's are
+                "poem" => {
+                    self.unboxed(&mut open);
+                    self.poem(c, left, true);
+                }
+                "cite" => {
+                    self.unboxed(&mut open);
+                    self.cite(c);
+                }
                 "empty-line" => self.push(Block::Space(SIZE * book::LEADING)),
-                "text-author" => self.paragraph(c, signed()),
+                "text-author" => {
+                    self.unboxed(&mut open);
+                    self.paragraph(c, signed());
+                }
                 _ => {}
             }
         }
+        self.unboxed(&mut open);
         self.push(Block::Space(SIZE));
     }
 
     /// A citation: set in on both sides, its author under it.
     fn cite(&mut self, node: Node<'_, '_>) {
-        let style = Style {
-            left: SIZE * 2.0,
-            right: SIZE * 2.0,
-            ..Style::body()
-        };
         self.push(Block::Space(SIZE * 0.4));
+        let mut open = false;
         for c in node.children().filter(|c| c.is_element()) {
             match c.tag_name().name() {
-                "p" => self.paragraph(c, style.clone()),
-                "subtitle" => self.paragraph(c, centred()),
-                "poem" => self.poem(c, SIZE * 2.0, false),
+                "p" => {
+                    self.boxed(&mut open, SIZE * 2.0, SIZE * 2.0);
+                    self.paragraph(c, Style::body());
+                }
+                "subtitle" => {
+                    self.unboxed(&mut open);
+                    self.paragraph(c, centred());
+                }
+                "poem" => {
+                    self.unboxed(&mut open);
+                    self.poem(c, SIZE * 5.0, false);
+                }
                 "empty-line" => self.push(Block::Space(SIZE * book::LEADING)),
-                "text-author" => self.paragraph(c, signed()),
-                "table" => self.table(c),
+                // its author a part of it, at its right edge (as a box holds what is inside it; the author of Peekel, 14 December
+                // 2026: "давай по стандарту")
+                "text-author" => {
+                    self.boxed(&mut open, SIZE * 2.0, SIZE * 2.0);
+                    self.paragraph(c, signed());
+                }
+                "table" => {
+                    self.unboxed(&mut open);
+                    self.table(c);
+                }
                 _ => {}
             }
         }
+        self.unboxed(&mut open);
         self.push(Block::Space(SIZE * 0.4));
     }
 
     /// A table, laid out as a grid (`book::Table`).
     fn table(&mut self, node: Node<'_, '_>) {
-        self.push(Block::Table(table_of(node, 0.0)));
+        self.push(Block::Table(table_of(node, 0.0, |c| {
+            CellRead::plain(cell_paragraphs(c))
+        })));
     }
 
     /// A body or a section and what is in it; `depth` 0 for a body. In the notes (`notes`) a section's title is no line of the contents
     /// and starts no page.
     fn section(&mut self, node: Node<'_, '_>, depth: usize, notes: bool) {
         let depth = depth.min(MAX_DEPTH);
+        self.anchor(node, notes);
         for c in node.children().filter(|c| c.is_element()) {
+            // a section's place is after the page break it begins with; an id deeper in another element (a paragraph of a `cite`, a
+            // picture in a paragraph) is placed where that element begins
+            if c.tag_name().name() != "section" {
+                for d in c.descendants().filter(|d| d.is_element()) {
+                    self.anchor(d, notes);
+                }
+            }
             match c.tag_name().name() {
                 "title" => {
                     if notes && depth > 0 {
@@ -442,7 +758,7 @@ impl<'a, 'i> Reader<'a, 'i> {
                 }
                 "image" => {
                     let image = attr(c, "href").and_then(|h| self.picture(h));
-                    self.push(Block::Picture(image));
+                    self.push(Block::Picture(image, book::Fit::default()));
                 }
                 "section" => {
                     if depth == 0 && !notes {
@@ -453,11 +769,23 @@ impl<'a, 'i> Reader<'a, 'i> {
                 "p" => self.paragraph(c, Style::body()),
                 "subtitle" => self.paragraph(c, centred()),
                 "empty-line" => self.push(Block::Space(SIZE * book::LEADING)),
-                "poem" => self.poem(c, 0.0, false),
+                "poem" => self.poem(c, SIZE * 3.0, false),
                 "cite" => self.cite(c),
                 "table" => self.table(c),
                 _ => {}
             }
+        }
+    }
+
+    /// The place of an element with an id, which a link (`l:href="#id"`) may lead to; in the notes (`notes`), a note's.
+    fn anchor(&mut self, node: Node<'_, '_>, notes: bool) {
+        if let Some(id) = attr(node, "id").map(str::trim).filter(|id| !id.is_empty()) {
+            self.push(Block::Anchor {
+                id: format!("#{id}").into(),
+                note: notes,
+                text: None,
+                words: 0,
+            });
         }
     }
 
@@ -467,6 +795,23 @@ impl<'a, 'i> Reader<'a, 'i> {
             self.paragraph(p, style.clone());
         }
     }
+}
+
+/// A piece of a paragraph: text in one style, or a picture (the link to its `binary`).
+enum Inline<'n> {
+    Text(Span),
+    Picture(&'n str),
+}
+
+/// Whether text in style `b` may join the span `a`: every style but the text the same.
+fn same_style(a: &Span, b: &Span) -> bool {
+    a.bold == b.bold
+        && a.italic == b.italic
+        && a.mono == b.mono
+        && a.raised == b.raised
+        && a.lowered == b.lowered
+        && a.strike == b.strike
+        && a.link == b.link
 }
 
 fn centred() -> Style {
@@ -493,7 +838,8 @@ fn signed() -> Style {
 /// The blocks of the book at `path`.
 pub fn blocks(path: &Path) -> Result<Vec<Block>, DecodeError> {
     let text = text_of(path)?;
-    let document = crate::xml::parse(&text)?;
+    let mut mended = None;
+    let (document, parsed) = crate::xml::parse_or_mend(&text, &mut mended)?;
     let root = document.root_element();
     if root.tag_name().name() != "FictionBook" {
         return Err(unreadable("not a FictionBook file"));
@@ -533,8 +879,31 @@ pub fn blocks(path: &Path) -> Result<Vec<Block>, DecodeError> {
         reader.section(body, 0, notes);
         first = false;
     }
+    book::settle_links(&mut reader.blocks);
+    // the book's language (`title-info/lang`), its words hyphenated by it
+    let lang = title_info.and_then(|t| child(t, "lang")).map(plain_text);
+    book::set_lang(&mut reader.blocks, lang.as_deref());
     if !reader.blocks.iter().any(|b| matches!(b, Block::Paragraph { .. })) && first {
         return Err(unreadable("the book has no body"));
+    }
+    if parsed != crate::xml::Parsed::Whole && book::show_mended() {
+        // the markup did not parse and was mended (`xml::mend`): said at the start of the text, when the reader asked for it
+        // (`book::set_show_mended`); after the cover, the page break a section begins with and the marks of the contents, so that it
+        // stands on the text's first page, not on a page of its own
+        let at = reader
+            .blocks
+            .iter()
+            .position(|b| {
+                !matches!(
+                    b,
+                    Block::Cover(_) | Block::NewPage | Block::Mark { .. } | Block::Anchor { .. }
+                )
+            })
+            .unwrap_or(reader.blocks.len());
+        reader.blocks.insert(at, book::mended_line());
+    }
+    if parsed == crate::xml::Parsed::Cut && book::show_cut() {
+        reader.blocks.push(book::cut_line());
     }
     Ok(reader.blocks)
 }
@@ -620,12 +989,28 @@ pub fn title_and_author(path: &Path) -> (Option<String>, Option<String>) {
     (value(&["Title"]), value(&["Author", "Authors"]))
 }
 
+/// The book's annotation, its blurb (`<annotation>` of `title-info`), as XML of its own (`title::description` makes it paragraphs):
+/// from the description at the start of the file, or the whole file when that cannot be read so. `None` when it has none.
+pub(crate) fn annotation(path: &Path) -> Option<String> {
+    let text = match description(path) {
+        Some(head) => head,
+        None => text_of(path).ok()?,
+    };
+    let mut mended = None;
+    let (document, _) = crate::xml::parse_or_mend(&text, &mut mended).ok()?;
+    let annotation = child(document.root_element(), "description")
+        .and_then(|d| child(d, "title-info"))
+        .and_then(|i| child(i, "annotation"))?;
+    Some(crate::title::paragraphs(annotation))
+}
+
 /// The cover of the FB2 at `path` (`<coverpage>` of its description), without laying the book out nor parsing it whole: the
 /// description from the start of the file (`description`), then the `binary` it names found in the text by its id. `None` when the
 /// book has no cover, or it cannot be read, or the limits of a picture are met.
 pub fn cover(path: &Path) -> Option<RgbaImage> {
     let id = |text: &str| -> Option<String> {
-        let document = crate::xml::parse(text).ok()?;
+        let mut mended = None;
+        let (document, _) = crate::xml::parse_or_mend(text, &mut mended).ok()?;
         let title_info = child(document.root_element(), "description").and_then(|d| child(d, "title-info"))?;
         let href = child(title_info, "coverpage")
             .and_then(|c| child(c, "image"))
@@ -698,7 +1083,8 @@ fn description(path: &Path) -> Option<String> {
 
 /// The rows of the description of the book whose XML is `text`.
 fn rows_of(text: &str) -> Vec<(String, String)> {
-    let Ok(document) = crate::xml::parse(text) else {
+    let mut mended = None;
+    let Ok((document, _)) = crate::xml::parse_or_mend(text, &mut mended) else {
         return Vec::new();
     };
     let root = document.root_element();
@@ -763,6 +1149,49 @@ mod tests {
         dir
     }
 
+    #[test]
+    fn a_book_whose_markup_is_broken_is_read_mended_and_says_so_only_when_asked() {
+        // a converter's FB2: a title never closed, closed by its section's end; a bare `&`
+        let text = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?><FictionBook {NS}><description><title-info><book-title>B</book-title>
+</title-info></description><body><section><title><p>One</p></section><section><p>R&D two</p></section></body></FictionBook>"#
+        );
+        let path = folder("mended").join("broken.fb2");
+        std::fs::write(&path, text).expect("written");
+        let texts = |blocks: &[Block]| -> Vec<String> {
+            blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Paragraph { spans, .. } => Some(spans.iter().map(|s| s.text.as_str()).collect()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let quiet = texts(&blocks(&path).expect("read mended"));
+        assert!(
+            quiet.iter().any(|t| t == "One") && quiet.iter().any(|t| t == "R&D two"),
+            "{quiet:?}"
+        );
+        assert!(!quiet.iter().any(|t| t.contains("errors in its markup")));
+        book::set_show_mended(true);
+        let told = blocks(&path).map(|b| texts(&b));
+        book::set_show_mended(false);
+        let told = told.expect("read mended");
+        assert!(told[0].contains("errors in its markup"), "{told:?}");
+        assert_eq!(&told[1..], &quiet[..]);
+        // no page break between the line and the text: it stands on the text's first page
+        book::set_show_mended(true);
+        let laid = book::laid(&path, blocks);
+        book::set_show_mended(false);
+        let laid = laid.expect("laid out");
+        let first = &laid.pages[0].text;
+        assert!(
+            first.contains("errors in its markup") && first.contains("One"),
+            "{first:?}"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
     fn png(width: u32, height: u32) -> String {
         let image = RgbaImage::from_pixel(width, height, image::Rgba([30, 90, 200, 255]));
         let mut bytes = Vec::new();
@@ -798,6 +1227,77 @@ mod tests {
 <poem><stanza><v>A line of verse,</v><v>and another.</v></stanza></poem></section>
 <section><title><p>Chapter Two</p></title><p>The needle is here.</p><image l:href="#cover.png"/></section>"##
         )
+    }
+
+    /// The book's language (`title-info/lang`) is every paragraph's, so that its words are hyphenated by it.
+    #[test]
+    fn the_books_language_is_its_paragraphs() {
+        let dir = folder("lang");
+        let path = dir.join("lang.fb2");
+        std::fs::write(&path, book(&chapters())).expect("the book written");
+        let blocks = blocks(&path).expect("the book read");
+        let langs: Vec<Option<&str>> = blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph { style, .. } => Some(style.lang.as_deref()),
+                _ => None,
+            })
+            .collect();
+        assert!(!langs.is_empty());
+        assert!(langs.iter().all(|l| *l == Some("en")), "{langs:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A note's number shows its note on a tap; a link to a section goes to its page; an address of the web is given as it is.
+    #[test]
+    fn the_links_of_a_book_lead_to_its_notes_its_places_and_the_web() {
+        use crate::reading::{Target, follow, link_at, links};
+        let dir = folder("links");
+        let path = dir.join("links.fb2");
+        let far = r##"<section id="far"><title><p>Chapter Three</p></title>
+<p>See <a l:href="#far">this place</a> and <a l:href="https://example.org/">a site</a>.</p></section>"##;
+        std::fs::write(&path, book(&format!("{}{far}", chapters()))).expect("written");
+        let size = (600, 900);
+        let texts = page_texts(&path).expect("reads").expect("has text");
+        let all: Vec<(usize, crate::reading::LinkBox)> = (0..texts.len())
+            .flat_map(|p| links(&path, p, size).expect("links").into_iter().map(move |l| (p, l)))
+            .collect();
+        let tos: Vec<(&str, bool, bool)> = all.iter().map(|(_, l)| (l.to.as_str(), l.note, l.web)).collect();
+        assert_eq!(
+            tos,
+            [
+                ("#n1", true, false),
+                ("#far", false, false),
+                ("https://example.org/", false, true)
+            ]
+        );
+        let (page, note) = &all[0];
+        assert!(texts[*page].contains("strong"), "{:?}", texts[*page]);
+        let middle = (
+            note.drawn.x + note.drawn.width / 2,
+            note.drawn.y + note.drawn.height / 2,
+        );
+        assert_eq!(
+            link_at(&path, *page, size, middle.0, middle.1).expect("reads").as_ref(),
+            Some(note)
+        );
+        match follow(&path, "#n1", true).expect("reads") {
+            Some(Target::Note { text, page: Some(at) }) => {
+                assert!(text.contains("The note."), "{text}");
+                assert!(texts[at].contains("The note."));
+            }
+            other => panic!("{other:?}"),
+        }
+        match follow(&path, "#far", false).expect("reads") {
+            Some(Target::Page { page, .. }) => assert!(texts[page].contains("Chapter Three"), "{:?}", texts[page]),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            follow(&path, "https://example.org/", false).expect("reads"),
+            Some(Target::Web("https://example.org/".into()))
+        );
+        assert_eq!(follow(&path, "#nowhere", false).expect("reads"), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -878,12 +1378,26 @@ mod tests {
     #[test]
     fn a_damaged_or_hostile_file_is_an_error_and_not_a_crash() {
         let dir = folder("hostile");
-        let cases: [(&str, Vec<u8>); 5] = [
-            ("cut.fb2", book(&chapters()).as_bytes()[..900].to_vec()),
+        // a book cut short: read mended (`xml::mend`), its elements closed where the file ends, and said so at its end
+        let cut = dir.join("cut.fb2");
+        std::fs::write(&cut, &book(&chapters()).as_bytes()[..900]).expect("written");
+        assert!(render_first_page(&cut).is_ok());
+        let last = blocks(&cut).expect("read").into_iter().rev().find_map(|b| match b {
+            Block::Paragraph { spans, .. } => Some(spans.into_iter().map(|s| s.text).collect::<String>()),
+            _ => None,
+        });
+        assert!(last.is_some_and(|t| t.contains("not to have been downloaded whole")));
+        book::set_show_cut(false);
+        let hidden = blocks(&cut).map(|b| {
+            b.iter().any(|b| matches!(b, Block::Paragraph { spans, .. } if spans.iter().any(|s| s.text.contains("downloaded whole"))))
+        });
+        book::set_show_cut(true);
+        assert_eq!(hidden.ok(), Some(false));
+        let cases: [(&str, Vec<u8>); 4] = [
             ("other.fb2", b"<?xml version=\"1.0\"?><html><body/></html>".to_vec()),
             (
-                "koi8.fb2",
-                b"<?xml version=\"1.0\" encoding=\"koi8-r\"?><FictionBook/>".to_vec(),
+                "mac-cyrillic.fb2",
+                b"<?xml version=\"1.0\" encoding=\"x-mac-cyrillic\"?><FictionBook/>".to_vec(),
             ),
             ("empty.fb2", Vec::new()),
             ("bad-zip.fb2.zip", b"PK\x03\x04 not really a zip".to_vec()),
@@ -923,16 +1437,23 @@ mod tests {
 <tr><td><p>Two</p><p>lines</p></td><td>with<br/>a break<table><tr><td>inner</td></tr></table></td></tr>
 <tr><td colspan="999999">wide</td><td rowspan="x">bad span</td></tr></tbody></table>"#;
         let document = crate::xml::parse(xml).expect("parses");
-        let table = table_of(document.root_element(), 4.0);
+        let table = table_of(document.root_element(), 4.0, |c| CellRead::plain(cell_paragraphs(c)));
         assert_eq!(table.left, 4.0);
         type Seen<'t> = (&'t str, usize, usize, bool, bool);
+        let texts: Vec<Vec<String>> = table
+            .rows
+            .iter()
+            .map(|r| r.cells.iter().map(book::Cell::text).collect())
+            .collect();
         let rows: Vec<Vec<Seen<'_>>> = table
             .rows
             .iter()
-            .map(|r| {
+            .zip(&texts)
+            .map(|(r, texts)| {
                 r.cells
                     .iter()
-                    .map(|c| (c.text.as_str(), c.columns, c.rows, c.head, c.bold))
+                    .zip(texts)
+                    .map(|(c, t)| (t.as_str(), c.columns, c.rows, c.head, c.bold))
                     .collect()
             })
             .collect();
@@ -957,5 +1478,266 @@ mod tests {
             table.rows.iter().map(|r| r.head).collect::<Vec<_>>(),
             [true, false, false, false]
         );
+    }
+
+    /// The blocks of a book whose body is `body`, written to a file of test `name`.
+    fn blocks_of(name: &str, body: &str) -> Vec<Block> {
+        let dir = folder(name);
+        let path = dir.join("book.fb2");
+        std::fs::write(&path, book(body)).expect("written");
+        let blocks = blocks(&path).expect("reads");
+        let _ = std::fs::remove_dir_all(dir);
+        blocks
+    }
+
+    #[test]
+    fn epigraphs_citations_and_stanzas_are_boxes_set_in_and_a_citations_author_is_inside_its_box() {
+        let blocks = blocks_of(
+            "fb2-boxes",
+            "<section><title><p>One</p></title>\
+             <epigraph><p>Epigraph line.</p><text-author>Epigraph author</text-author></epigraph>\
+             <cite><p>Cited line.</p><text-author>Cite author</text-author></cite>\
+             <poem><stanza><title><p>Stanza title</p></title><v>A verse.</v></stanza></poem>\
+             <p>Plain.</p></section>",
+        );
+        // each paragraph with the box it is in (its left and right margins)
+        let mut boxes: Vec<[f32; 2]> = Vec::new();
+        let mut placed: Vec<(String, Option<[f32; 2]>)> = Vec::new();
+        for block in &blocks {
+            match block {
+                Block::Open(b) => boxes.push([b.margin[3], b.margin[1]]),
+                Block::Close => {
+                    boxes.pop();
+                }
+                Block::Paragraph { spans, .. } => {
+                    placed.push((spans.iter().map(|s| s.text.as_str()).collect(), boxes.last().copied()));
+                }
+                _ => {}
+            }
+        }
+        let inside = |text: &str| placed.iter().find(|(t, _)| t == text).map(|(_, b)| *b).expect(text);
+        assert_eq!(inside("Epigraph line."), Some([book::PAGE.0 * 0.3, 0.0]));
+        assert_eq!(inside("Cited line."), Some([SIZE * 2.0, SIZE * 2.0]));
+        // a citation's author inside it, at its right edge
+        assert_eq!(inside("Cite author"), Some([SIZE * 2.0, SIZE * 2.0]));
+        assert_eq!(inside("A verse."), Some([SIZE * 3.0, 0.0]));
+        // as on the page, as their insets had them: the authors, a stanza's title, the text
+        for text in ["Epigraph author", "Stanza title", "Plain."] {
+            assert_eq!(inside(text), None, "{text}");
+        }
+    }
+
+    /// The spans of the paragraphs that hold `text`.
+    fn spans_with(blocks: &[Block], text: &str) -> Vec<Span> {
+        blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph { spans, .. } if spans.iter().any(|s| s.text.contains(text)) => Some(spans.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    #[test]
+    fn strikethrough_sub_and_sup_are_set_as_in_an_epub() {
+        let blocks = blocks_of(
+            "styles",
+            "<section><p>Plain <strikethrough>struck</strikethrough> H<sub>2</sub>O x<sup>3</sup> \
+             <strong><sub>both</sub></strong> end.</p></section>",
+        );
+        let spans = spans_with(&blocks, "Plain");
+        let span = |text: &str| spans.iter().find(|s| s.text == text).expect(text).clone();
+        assert!(span("struck").strike && !span("struck").lowered);
+        assert!(span("2").lowered && !span("2").raised);
+        assert!(span("3").raised && !span("3").lowered);
+        assert!(span("both").lowered && span("both").bold);
+        // the text around them in one plain span each, not joined to the styled ones
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.text == " end." && !s.strike && !s.lowered && !s.raised)
+        );
+    }
+
+    #[test]
+    fn a_picture_inside_a_paragraph_is_laid_out_between_its_two_halves() {
+        let blocks = blocks_of(
+            "inline",
+            r##"<section><p>Before the icon <image l:href="#cover.png"/> and after it.</p>
+<p>Only <image l:href="#nothing"/></p></section>"##,
+        );
+        let at = blocks
+            .iter()
+            .position(|b| matches!(b, Block::Paragraph { spans, .. } if spans[0].text.starts_with("Before")))
+            .expect("the first half");
+        match &blocks[at..at + 5] {
+            [
+                Block::Paragraph { style: first, .. },
+                Block::Picture(Some(picture), _),
+                Block::Paragraph { spans, style: after },
+                Block::Paragraph { spans: only, .. },
+                Block::Picture(None, _),
+            ] => {
+                assert!(first.indent && !after.indent);
+                assert_eq!(picture.dimensions(), (60, 90));
+                assert!(spans[0].text.contains("and after it."));
+                assert_eq!(only[0].text.trim(), "Only");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_paragraph_of_a_picture_alone_is_that_picture_and_one_of_code_alone_a_line_of_code() {
+        // as pandoc, asciidoctor and other converters write a figure and a listing
+        let blocks = blocks_of(
+            "alone",
+            r##"<section><p>Text before.</p><p><image l:href="#cover.png"/></p><subtitle><image l:href="#cover.png"/></subtitle>
+<p><code>    indented   code</code></p><p>Some <code>code</code> in prose.</p></section>"##,
+        );
+        let at = blocks
+            .iter()
+            .position(|b| matches!(b, Block::Paragraph { spans, .. } if spans[0].text == "Text before."))
+            .expect("the text");
+        match &blocks[at + 1..at + 5] {
+            [
+                Block::Picture(Some(_), _),
+                Block::Picture(Some(_), _),
+                Block::Paragraph { spans: code, style },
+                Block::Paragraph {
+                    spans: prose,
+                    style: body,
+                },
+            ] => {
+                assert_eq!(code.len(), 1);
+                assert!(code[0].mono);
+                // the leading spaces kept as figure spaces, the spaces inside kept
+                assert!(
+                    code[0].text.starts_with("\u{2007}\u{2007}\u{2007}\u{2007}indented"),
+                    "{:?}",
+                    code[0].text
+                );
+                assert!(style.code && !style.indent && style.align == book::Align::Left);
+                assert!(prose.iter().any(|s| s.mono) && !body.code && body.indent);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_cells_align_and_valign_are_read_from_it_or_its_row() {
+        let xml = r#"<table><tr align="right"><td>row's</td><td align="center" valign="middle">own</td>
+<td align="left" valign="bottom">left</td><td align="nonsense">bad</td></tr><tr><td>none</td></tr></table>"#;
+        let document = crate::xml::parse(xml).expect("parses");
+        let table = table_of(document.root_element(), 0.0, |c| CellRead::plain(cell_paragraphs(c)));
+        let seen: Vec<(Option<book::Align>, book::VAlign)> = table
+            .rows
+            .iter()
+            .flat_map(|r| r.cells.iter().map(|c| (c.align, c.valign)))
+            .collect();
+        use book::{Align, VAlign};
+        assert_eq!(
+            seen,
+            [
+                (Some(Align::Right), VAlign::Top),
+                (Some(Align::Center), VAlign::Middle),
+                (Some(Align::Left), VAlign::Bottom),
+                // a value not known falls to the row's
+                (Some(Align::Right), VAlign::Top),
+                (None, VAlign::Top),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cell_keeps_the_look_of_its_words() {
+        let xml = r#"<table><tr><td><strong>Bold</strong> and <emphasis>italic</emphasis> x<sup>2</sup> H<sub>2</sub>O
+<code>mono</code></td><td>  spaced
+   out  </td></tr></table>"#;
+        let document = crate::xml::parse(xml).expect("parses");
+        let table = table_of(document.root_element(), 0.0, |c| CellRead::plain(cell_paragraphs(c)));
+        let cell = &table.rows[0].cells[0];
+        assert_eq!(cell.text(), "Bold and italic x2 H2O mono");
+        let spans = &cell.paragraphs[0];
+        let has = |text: &str, test: fn(&Span) -> bool| spans.iter().any(|s| s.text == text && test(s));
+        assert!(has("Bold", |s| s.bold));
+        assert!(has("italic", |s| s.italic));
+        assert!(has("2", |s| s.raised) && has("2", |s| s.lowered));
+        assert!(has("mono", |s| s.mono));
+        // white space as HTML shows it: one space, none at the ends
+        assert_eq!(table.rows[0].cells[1].text(), "spaced out");
+    }
+
+    #[test]
+    fn a_hostile_table_is_cut_at_its_limits() {
+        // more cells than a table keeps: the rows past them are left out
+        let row = format!("<tr>{}</tr>", "<td>a</td>".repeat(500));
+        let xml = format!("<table>{}</table>", row.repeat(book::MAX_CELLS / 500 + 3));
+        let document = crate::xml::parse(&xml).expect("parses");
+        let table = table_of(document.root_element(), 0.0, |c| CellRead::plain(cell_paragraphs(c)));
+        let cells: usize = table.rows.iter().map(|r| r.cells.len()).sum();
+        assert_eq!(cells, book::MAX_CELLS);
+        // a cell of more spans than a cell keeps: its words all there, in at most as many spans
+        let words = "<strong>w</strong> <emphasis>w</emphasis> ".repeat(book::MAX_CELL_SPANS * 2);
+        let xml = format!("<table><tr><td>{words}</td><td>b</td></tr></table>");
+        let document = crate::xml::parse(&xml).expect("parses");
+        let table = table_of(document.root_element(), 0.0, |c| CellRead::plain(cell_paragraphs(c)));
+        let cell = &table.rows[0].cells[0];
+        assert!(cell.paragraphs.iter().map(Vec::len).sum::<usize>() <= book::MAX_CELL_SPANS);
+        assert_eq!(cell.text().split_whitespace().count(), book::MAX_CELL_SPANS * 4);
+        // nested deep: read, no crash
+        let xml = format!("{}x{}", "<table><tr><td>".repeat(200), "</td></tr></table>".repeat(200));
+        let document = crate::xml::parse(&xml).expect("parses");
+        let table = table_of(document.root_element(), 0.0, |c| CellRead::plain(cell_paragraphs(c)));
+        assert_eq!(table.rows[0].cells[0].text(), "x");
+    }
+
+    #[test]
+    fn koi8_r_is_read_and_an_undeclared_single_byte_russian_file_is_told_by_its_letters() {
+        let russian = "Глава первая. Съешь же ещё этих мягких французских булок, да выпей чаю. Ёж.";
+        let encode = |text: &str, of: fn(u8) -> char| -> Vec<u8> {
+            text.chars()
+                .map(|c| {
+                    (0u8..=255)
+                        .find(|&b| of(b) == c)
+                        .expect("every letter is in the encoding")
+                })
+                .collect()
+        };
+        // the letters of KOI8-R in their order there (RFC 1489), small then capital
+        let small: String = (0xC0..=0xDF).map(koi8r).collect();
+        assert_eq!(small, "юабцдефгхийклмнопярстужвьызшэщчъ");
+        let capital: String = (0xE0..=0xFF).map(koi8r).collect();
+        assert_eq!(capital, small.to_uppercase());
+        assert_eq!((koi8r(0xA3), koi8r(0xB3)), ('ё', 'Ё'));
+
+        let declared = |encoding: &str| format!(r#"<?xml version="1.0" encoding="{encoding}"?><p>{russian}</p>"#);
+        let undeclared = format!("<p>{russian}</p>");
+        for (xml, of) in [
+            (declared("KOI8-R"), koi8r as fn(u8) -> char),
+            (undeclared.clone(), koi8r),
+            (undeclared.clone(), cp1251),
+        ] {
+            let text = decode_text(&encode(&xml, of)).expect("read");
+            assert!(text.contains(russian), "{text}");
+        }
+        // UTF-8 stays UTF-8: valid, or with a byte spoilt
+        let mut spoilt = undeclared.clone().into_bytes();
+        spoilt.insert(10, 0xFF);
+        let text = decode_text(&spoilt).expect("read");
+        assert!(text.contains("Съешь же ещё") && text.contains('\u{FFFD}'), "{text}");
+        assert_eq!(decode_text(undeclared.as_bytes()).expect("read"), undeclared);
+        // bytes that are no UTF-8 and have no Russian letters: UTF-8 with replacement marks, as before
+        assert_eq!(decode_text(b"a\x80b").expect("read"), "a\u{FFFD}b");
+
+        // a whole book in KOI8-R with no declaration, through the layout
+        let dir = folder("koi8");
+        let path = dir.join("koi8.fb2");
+        let xml = format!("<FictionBook {NS}><body><section><p>{russian}</p></section></body></FictionBook>");
+        std::fs::write(&path, encode(&xml, koi8r)).expect("written");
+        let texts = page_texts(&path).expect("reads").expect("has text");
+        assert!(texts[0].contains("французских булок"), "{:?}", texts[0]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

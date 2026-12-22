@@ -33,7 +33,7 @@ impl<T: io::BufRead + io::Seek> ZByteReaderTrait for T {
                 Ok(bytes) => {
                     bytes_read += bytes;
                 }
-                Err(e) => return Err(ZByteIoError::from(e))
+                Err(e) => return Err(ZByteIoError::from(e)),
             }
         }
 
@@ -83,9 +83,7 @@ impl<T: io::BufRead + io::Seek> ZByteReaderTrait for T {
 
     #[inline(always)]
     fn is_eof(&mut self) -> Result<bool, ZByteIoError> {
-        self.fill_buf()
-            .map(|b| b.is_empty())
-            .map_err(ZByteIoError::from)
+        self.fill_buf().map(|b| b.is_empty()).map_err(ZByteIoError::from)
     }
 
     #[inline(always)]
@@ -124,16 +122,14 @@ impl<T: AsRef<[u8]>> std::io::Seek for ZCursor<T> {
                 return Ok(n);
             }
             std::io::SeekFrom::End(n) => (self.stream.as_ref().len(), n as isize),
-            std::io::SeekFrom::Current(n) => (self.position, n as isize)
+            std::io::SeekFrom::Current(n) => (self.position, n as isize),
         };
         match base_pos.checked_add_signed(offset) {
             Some(n) => {
                 self.position = n;
                 Ok(self.position as u64)
             }
-            None => Err(std::io::Error::other(
-                "Negative seek"
-            ))
+            None => Err(std::io::Error::other("Negative seek")),
         }
     }
 }

@@ -294,6 +294,22 @@ impl<'d, 'a: 'd> Page<'d, 'a> {
         }
     }
 
+    /// As [`Page::words`], each word with the paragraph zone it is in (`crate::text::words_in_paragraphs`).
+    ///
+    /// # Errors
+    /// The errors of [`crate::text::words`].
+    pub fn words_in_paragraphs(&self) -> Result<Option<Vec<crate::text::ZonedWord>>, Error> {
+        let chunk = self
+            .form
+            .first_chunk(*b"TXTz")
+            .or_else(|| self.form.first_chunk(*b"TXTa"));
+        let height = i32::from(self.info.height);
+        match chunk {
+            Some(c) => crate::text::words_in_paragraphs(c.id, c.data, height),
+            None => Ok(None),
+        }
+    }
+
     /// The names the page gives in its `INCL` chunks, as bytes: padding (NUL, white space) at the end taken off, nothing else
     /// done to them (a name need not be text; the names in the directory are compared as the same bytes).
     pub fn included_names(&self) -> Vec<&'a [u8]> {

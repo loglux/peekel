@@ -25,8 +25,8 @@ use crate::book::{self, Block, Span};
 use crate::color::hex;
 use crate::decode::{ContentsItem, DecodeError};
 use crate::flow::{self, Align, Atom, Layout, words};
-use crate::guard::{draw_on_thread, has_extension, read_limited, unreadable};
-use crate::office::{MAX_BYTES, MAX_PART, Pictures};
+use crate::guard::{draw_on_thread, has_extension, unreadable};
+use crate::office::{MAX_PART, Pictures};
 use crate::page::{Font, Page, Picture, Rgb};
 use crate::xml::{self, attr, child, parse};
 
@@ -50,12 +50,28 @@ pub fn is_docx(path: &Path) -> bool {
 
 /// Draws the first page of the document in `path` on white; a panic of the layout is an error.
 pub fn render_first_page(path: &Path) -> Result<RgbaImage, DecodeError> {
-    let data = read_limited(path, MAX_BYTES)?;
-    draw_on_thread("docx", "the document could not be drawn", || draw(&data))
+    let archive = open(path)?;
+    draw_on_thread("docx", "the document could not be drawn", || draw_archive(&archive))
 }
 
+/// A bigger Word file is refused before it is read: as large as a PDF (`pdf::MAX_BYTES`). It is never read whole: its parts and
+/// pictures are unpacked from the file one by one (`Archive::open`), each within its own limit (`office::MAX_PART`).
+pub const MAX_FILE: u64 = 1024 * 1024 * 1024;
+
+/// The Word file at `path`, its entries read from the file when asked for.
+fn open(path: &Path) -> Result<Archive<'static>, DecodeError> {
+    if std::fs::metadata(path).map_err(unreadable)?.len() > MAX_FILE {
+        return Err(DecodeError::FileTooLarge(MAX_FILE));
+    }
+    Archive::open(path)
+}
+
+#[cfg(test)]
 fn draw(data: &[u8]) -> Result<RgbaImage, DecodeError> {
-    let archive = Archive::new(data)?;
+    draw_archive(&Archive::new(data)?)
+}
+
+fn draw_archive(archive: &Archive<'_>) -> Result<RgbaImage, DecodeError> {
     let body = archive.read("word/document.xml", MAX_PART).map_err(|e| match e {
         DecodeError::Unreadable(_) => unreadable("this is no Word document (no word/document.xml)"),
         other => other,
@@ -64,7 +80,7 @@ fn draw(data: &[u8]) -> Result<RgbaImage, DecodeError> {
     let xml = parse(&text)?;
     let styles_text = archive.text("word/styles.xml", MAX_PART);
     let styles_xml = styles_text.as_deref().and_then(|t| parse(t).ok());
-    let rels = xml::relationships(&archive, "word/document.xml");
+    let rels = xml::relationships(archive, "word/document.xml");
 
     let root = xml.root_element();
     let body = child(root, "body").ok_or_else(|| unreadable("the document has no body"))?;
@@ -72,7 +88,7 @@ fn draw(data: &[u8]) -> Result<RgbaImage, DecodeError> {
     let doc = Doc {
         rels,
         styles: styles_xml.as_ref().map(Styles::read).unwrap_or_default(),
-        pictures: Pictures::new(&archive),
+        pictures: Pictures::new(archive),
         table_depth: Cell::new(0),
     };
     let mut page = Page::new(geometry.width, geometry.height);
@@ -171,6 +187,10 @@ impl RunProps {
 
     fn font(&self) -> Font {
         Font {
+            before: 0.0,
+            after: 0.0,
+            letter_spacing: 0.0,
+            word_spacing: 0.0,
             size: self.size.unwrap_or(11.0).clamp(1.0, 400.0),
             bold: self.bold.unwrap_or(false),
             italic: self.italic.unwrap_or(false),
@@ -178,6 +198,7 @@ impl RunProps {
             strike: false,
             colour: self.colour.unwrap_or([0, 0, 0]),
             family: self.family.clone(),
+            named: 0,
         }
     }
 }
@@ -288,6 +309,8 @@ struct Styles {
     default_run: RunProps,
     /// The id of the paragraph style that is the default (`Normal`).
     normal: Option<String>,
+    /// The document's language: its default run's `w:lang` (`w:val`, the language of Latin and Cyrillic text).
+    lang: Option<String>,
 }
 
 /// Whether a `tblBorders` element has a border that is drawn.
@@ -306,6 +329,10 @@ impl Styles {
         if let Some(defaults) = child(root, "docDefaults") {
             if let Some(r) = child(defaults, "rPrDefault") {
                 styles.default_run = run_props(r);
+                styles.lang = child(r, "rPr")
+                    .and_then(|p| child(p, "lang"))
+                    .and_then(|l| attr(l, "val"))
+                    .map(str::to_string);
             }
             if let Some(p) = child(defaults, "pPrDefault") {
                 styles.default_para = para_props(p).0;
@@ -765,6 +792,8 @@ const MAX_CELL_TEXT: usize = 20_000;
 const MAX_TITLE: usize = 200;
 /// The footnotes and the endnotes that are read at most, each.
 const MAX_NOTES: usize = 10_000;
+/// The bookmarks of one paragraph or table kept as places.
+const MAX_BOOKMARKS: usize = 64;
 /// Empty paragraphs in a row that make space at most (a document spaced by empty lines has many).
 const MAX_EMPTY: usize = 2;
 /// The fonts whose text is code (a listing).
@@ -905,7 +934,8 @@ fn number_as(format: &str, n: i64) -> String {
 /// A piece of a paragraph as it is gathered: text (a line break ends one), a picture, a page break.
 enum Piece {
     Text(Vec<Span>),
-    Picture(Picture),
+    /// A picture and the size the document shows it at (`drawn_size`).
+    Picture(Picture, book::Fit),
     PageBreak,
 }
 
@@ -958,12 +988,80 @@ struct Reader<'a> {
     empty: usize,
     /// The style of the last paragraph and where its last block is, while nothing has come after it.
     last_paragraph: Option<(Option<String>, usize)>,
+    /// The insets at the left and right of each paragraph set in, in points, by its place in `blocks`: made boxes when the document
+    /// is read (`into_boxes`).
+    sides: std::collections::HashMap<usize, (f32, f32)>,
     /// The footnotes (0) and endnotes (1) met in the text, in order: their ids and the marks they were given.
     notes: [Vec<(String, String)>; 2],
     /// How each kind is numbered (`numFmt`).
     note_formats: [String; 2],
     /// The text of a note is being read: its references and headings count for nothing.
     in_note: bool,
+    /// The file on disk, when it is read so: its pictures are read from it again when drawn, not kept (`Pictures::get_entry`).
+    on_disk: Option<std::sync::Arc<Archive<'static>>>,
+    /// The addresses the relationships of the part being read lead to, outside the package (a hyperlink's `r:id`).
+    addresses: HashMap<String, String>,
+    /// Where the `w:hyperlink` being read leads.
+    link: Option<std::sync::Arc<book::Link>>,
+    /// The complex fields (`fldChar`) open, the inner last.
+    fields: Vec<Field>,
+}
+
+/// A complex field (`w:fldChar` begin to end) whose instruction is being read or whose result is.
+#[derive(Default)]
+struct Field {
+    instruction: String,
+    /// Past `separate`: its runs are the field's result, and a link of the instruction leads from them.
+    result: bool,
+    link: Option<std::sync::Arc<book::Link>>,
+}
+
+/// The longest address or bookmark name kept, in bytes; the instruction text of a field, likewise.
+const MAX_ADDRESS: usize = 2048;
+/// Fields open at once that are followed.
+const MAX_FIELDS: usize = 16;
+
+/// A link to `to` as the book keeps it: `#name` for a bookmark of the document, else an address of the web (`http:`, `https:`,
+/// `mailto:`, `ftp:`); any other (`file:`, `javascript:`, a path) is none, as the core never opens one.
+fn link_to(to: &str) -> Option<std::sync::Arc<book::Link>> {
+    let to = to.trim();
+    if to.is_empty() || to.len() > MAX_ADDRESS {
+        return None;
+    }
+    let link = book::Link {
+        to: to.into(),
+        note: false,
+    };
+    ((to.starts_with('#') && to.len() > 1) || link.is_web()).then(|| std::sync::Arc::new(link))
+}
+
+/// Where the instruction of a field leads: `HYPERLINK "address"`, `HYPERLINK \l "bookmark"`, and `REF`/`PAGEREF bookmark \h` (the
+/// lines of a contents). `None` for any other field.
+fn field_link(instruction: &str) -> Option<std::sync::Arc<book::Link>> {
+    let text = instruction.trim();
+    let (word, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    let word = word.to_ascii_uppercase();
+    let quoted = || {
+        let start = rest.find('"')? + 1;
+        let len = rest[start..].find('"')?;
+        Some(&rest[start..start + len])
+    };
+    match word.as_str() {
+        "HYPERLINK" => {
+            let in_document = rest.split_whitespace().any(|w| w == "\\l");
+            let target = quoted().or_else(|| rest.split_whitespace().find(|w| !w.starts_with('\\')))?;
+            if in_document {
+                link_to(&format!("#{}", target.trim()))
+            } else {
+                link_to(target)
+            }
+        }
+        "REF" | "PAGEREF" if rest.split_whitespace().any(|w| w == "\\h") => {
+            let name = rest.split_whitespace().find(|w| !w.starts_with('\\'))?;
+            link_to(&format!("#{name}"))
+        }
+        _ => None,
+    }
 }
 
 /// Whether a font is one that code is set in.
@@ -985,7 +1083,11 @@ impl Reader<'_> {
         for block in parent.children().filter(|c| c.is_element()) {
             match block.tag_name().name() {
                 "p" => self.paragraph(block, depth),
-                "tbl" => self.table(block, depth + 1),
+                "tbl" => {
+                    self.bookmarks(block);
+                    self.table(block, depth + 1)
+                }
+                "bookmarkStart" => self.bookmarks(block),
                 "sdt" => {
                     if let Some(content) = child(block, "sdtContent") {
                         self.body(content, depth + 1);
@@ -1024,6 +1126,7 @@ impl Reader<'_> {
                 continue;
             }
             let rels = std::mem::replace(&mut self.rels, xml::relationships(self.archive, part));
+            let addresses = std::mem::replace(&mut self.addresses, xml::external_relationships(self.archive, part));
             self.new_page();
             self.blocks.push(Block::Mark {
                 depth: 0,
@@ -1054,6 +1157,7 @@ impl Reader<'_> {
             }
             self.in_note = false;
             self.rels = rels;
+            self.addresses = addresses;
         }
     }
 
@@ -1064,7 +1168,7 @@ impl Reader<'_> {
             .iter()
             .rev()
             .take_while(|b| !matches!(b, Block::NewPage))
-            .any(|b| matches!(b, Block::Paragraph { .. } | Block::Picture(_) | Block::Table(_)));
+            .any(|b| matches!(b, Block::Paragraph { .. } | Block::Picture(..) | Block::Table(_)));
         if shown {
             self.blocks.push(Block::NewPage);
         }
@@ -1075,6 +1179,10 @@ impl Reader<'_> {
         let own = props.size.unwrap_or(size);
         let ratio = own / size.max(1.0);
         Span {
+            gap_before: 0.0,
+            gap_after: 0.0,
+            letter_spacing: 0.0,
+            word_spacing: 0.0,
             text: String::new(),
             bold: props.bold.unwrap_or(false),
             italic: props.italic.unwrap_or(false),
@@ -1087,6 +1195,14 @@ impl Reader<'_> {
             strike: props.strike.unwrap_or(false),
             colour: props.colour.filter(|c| c.iter().any(|v| *v > 40)),
             sans: false,
+            face: None,
+            formula: None,
+            picture: None,
+            link: None,
+            float: None,
+            float_margins: [0.0; 2],
+            initial: 0,
+            hidden: false,
         }
     }
 
@@ -1106,8 +1222,20 @@ impl Reader<'_> {
             match item.tag_name().name() {
                 "r" => self.run(item, base, size, out),
                 // runs inside a link, a field, a tag, an insertion or a content control; a deletion is left out
-                "hyperlink" | "fldSimple" | "smartTag" | "ins" | "moveTo" | "sdt" | "sdtContent" | "customXml"
-                | "dir" | "bdo" => self.runs(item, base, size, out, depth + 1),
+                "hyperlink" | "fldSimple" => {
+                    let link = if item.tag_name().name() == "hyperlink" {
+                        self.hyperlink_link(item)
+                    } else {
+                        attr(item, "instr").and_then(field_link)
+                    };
+                    let link = link.or_else(|| self.link.clone());
+                    let outer = std::mem::replace(&mut self.link, link);
+                    self.runs(item, base, size, out, depth + 1);
+                    self.link = outer;
+                }
+                "smartTag" | "ins" | "moveTo" | "sdt" | "sdtContent" | "customXml" | "dir" | "bdo" => {
+                    self.runs(item, base, size, out, depth + 1)
+                }
                 // a formula: its text, in italics
                 "oMath" | "oMathPara" => {
                     let text: String = item
@@ -1138,9 +1266,22 @@ impl Reader<'_> {
         if props.hidden == Some(true) {
             return;
         }
-        let look = Self::look(&props, size);
+        let mut look = Self::look(&props, size);
         let caps = props.caps == Some(true);
         for part in item.children().filter(|c| c.is_element()) {
+            match part.tag_name().name() {
+                "fldChar" => self.field_mark(attr(part, "fldCharType")),
+                "instrText" => {
+                    if let Some(field) = self.fields.last_mut()
+                        && !field.result
+                        && field.instruction.len() < MAX_ADDRESS
+                    {
+                        field.instruction.push_str(part.text().unwrap_or(""));
+                    }
+                }
+                _ => {}
+            }
+            look.link = self.current_link();
             match part.tag_name().name() {
                 "t" => {
                     let text = part.text().unwrap_or("");
@@ -1195,6 +1336,66 @@ impl Reader<'_> {
         }
     }
 
+    /// Where a `w:hyperlink` leads: its address (`r:id`, with the bookmark after `#` when it gives `w:anchor` too) or a bookmark of
+    /// the document (`w:anchor`).
+    fn hyperlink_link(&self, node: Node<'_, '_>) -> Option<std::sync::Arc<book::Link>> {
+        let anchor = attr(node, "anchor").map(str::trim).filter(|a| !a.is_empty());
+        match attr(node, "id").and_then(|id| self.addresses.get(id)) {
+            Some(address) => match anchor {
+                Some(anchor) if !address.contains('#') => link_to(&format!("{address}#{anchor}")),
+                _ => link_to(address),
+            },
+            None => anchor.and_then(|a| link_to(&format!("#{a}"))),
+        }
+    }
+
+    /// The link the text being read belongs to: that of the innermost field with one, else of the `w:hyperlink` around it.
+    fn current_link(&self) -> Option<std::sync::Arc<book::Link>> {
+        self.fields
+            .iter()
+            .rev()
+            .find_map(|f| f.link.clone().filter(|_| f.result))
+            .or_else(|| self.link.clone())
+    }
+
+    /// A `w:fldChar` of the type given: a field begins, its result begins (its instruction is read), it ends.
+    fn field_mark(&mut self, kind: Option<&str>) {
+        match kind {
+            Some("begin") if self.fields.len() < MAX_FIELDS => self.fields.push(Field::default()),
+            Some("separate") => {
+                if let Some(field) = self.fields.last_mut() {
+                    field.result = true;
+                    field.link = field_link(&field.instruction);
+                }
+            }
+            Some("end") => {
+                self.fields.pop();
+            }
+            _ => {}
+        }
+    }
+
+    /// The places a link may lead to in the paragraph or table `node`: its bookmarks, in order, as anchors (settled when the document
+    /// is read, `book::settle_links`).
+    fn bookmarks(&mut self, node: Node<'_, '_>) {
+        let names: Vec<&str> = node
+            .descendants()
+            .filter(|n| n.is_element() && n.tag_name().name() == "bookmarkStart")
+            .filter_map(|n| attr(n, "name"))
+            .map(str::trim)
+            .filter(|n| !n.is_empty() && n.len() <= MAX_ADDRESS)
+            .take(MAX_BOOKMARKS)
+            .collect();
+        for name in names {
+            self.blocks.push(Block::Anchor {
+                id: format!("#{name}").into(),
+                note: false,
+                text: None,
+                words: 0,
+            });
+        }
+    }
+
     /// A picture in the text (one that floats behind it is left out) and the text boxes of a drawing.
     fn drawing<'d, 'i>(&mut self, node: Node<'d, 'i>, out: &mut Gathered<'d, 'i>) {
         let boxes = node.descendants().filter(|n| {
@@ -1222,9 +1423,13 @@ impl Reader<'_> {
             return;
         };
         let archive = self.archive;
-        if let Some(picture) = self.pictures.get(path, || archive.read(path, MAX_PART).ok()) {
+        let picture = match &self.on_disk {
+            Some(on_disk) => self.pictures.get_entry(on_disk, path, MAX_PART),
+            None => self.pictures.get(path, || archive.read(path, MAX_PART).ok()),
+        };
+        if let Some(picture) = picture {
             out.end_line();
-            out.pieces.push(Piece::Picture(picture));
+            out.pieces.push(Piece::Picture(picture, drawn_size(node)));
         }
     }
 
@@ -1255,7 +1460,7 @@ impl Reader<'_> {
         let has_text = pieces
             .iter()
             .any(|p| matches!(p, Piece::Text(spans) if spans.iter().any(|s| !s.text.trim().is_empty())));
-        let has_picture = pieces.iter().any(|p| matches!(p, Piece::Picture(_)));
+        let has_picture = pieces.iter().any(|p| matches!(p, Piece::Picture(..)));
         if !has_text && !has_picture {
             if !pieces.iter().any(|p| matches!(p, Piece::PageBreak))
                 && !self.blocks.is_empty()
@@ -1268,7 +1473,7 @@ impl Reader<'_> {
             self.empty = 0;
         }
 
-        let mut style = self.style_of(&props, level, size);
+        let (mut style, sides) = self.style_of(&props, level, size);
         // `contextualSpacing`: no space between this paragraph and the one before it when they are of one style (the items of a list)
         let style_id = para_props(node).1;
         if props.contextual == Some(true)
@@ -1281,6 +1486,7 @@ impl Reader<'_> {
                 previous.after = 0.0;
             }
         }
+        self.bookmarks(node);
         let mark = match &props.num {
             Some((id, at)) if id != "0" && has_text && level.is_none() => Some(self.numbering.next(id, *at)),
             _ => None,
@@ -1311,7 +1517,7 @@ impl Reader<'_> {
             }
         }
         let count = self.blocks.len();
-        self.pieces(pieces, style, mark, run, size);
+        self.pieces(pieces, (style, sides), mark, run, size);
         self.last_paragraph = match self.blocks.last() {
             Some(Block::Paragraph { .. }) if self.blocks.len() > count => Some((style_id, self.blocks.len() - 1)),
             _ => None,
@@ -1331,8 +1537,9 @@ impl Reader<'_> {
         }
     }
 
-    /// How a paragraph is set in the book: a heading in the book's sizes; any other with Word's alignment, indents and spaces.
-    fn style_of(&self, props: &ParaProps, level: Option<usize>, size: f32) -> book::Style {
+    /// How a paragraph is set in the book: a heading in the book's sizes; any other with Word's alignment, indents and spaces; and
+    /// its insets at the left and right, in points.
+    fn style_of(&self, props: &ParaProps, level: Option<usize>, size: f32) -> (book::Style, (f32, f32)) {
         let align = match (props.justify, props.align) {
             (Some(true), _) => book::Align::Justify,
             (_, Some(Align::Center)) => book::Align::Center,
@@ -1346,32 +1553,37 @@ impl Reader<'_> {
         let right = props.right.unwrap_or(0.0).clamp(0.0, 144.0);
         if let Some(level) = level {
             let heading = book::Style::heading(level);
-            return book::Style {
+            let style = book::Style {
                 align: if loose { book::Align::Left } else { align },
                 before: before.unwrap_or(heading.before),
                 after: after.unwrap_or(heading.after),
-                left,
-                right,
                 ..heading
             };
+            return (style, (left, right));
         }
         let first = props.first.unwrap_or(0.0);
-        book::Style {
+        let style = book::Style {
             scale: (size / self.base.max(1.0)).clamp(0.6, 2.0),
             align,
             loose,
             indent: first > 0.5,
             indent_by: (first > 0.5).then(|| first.min(72.0)),
-            left,
-            right,
             before: before.unwrap_or(0.0),
             after: after.unwrap_or(0.0),
             ..book::Style::body()
-        }
+        };
+        (style, (left, right))
     }
 
     /// The pieces of a paragraph as blocks: its space above on the first line, below on the last, a line after a break not indented.
-    fn pieces(&mut self, pieces: Vec<Piece>, style: book::Style, mark: Option<String>, run: RunProps, size: f32) {
+    fn pieces(
+        &mut self,
+        pieces: Vec<Piece>,
+        (style, sides): (book::Style, (f32, f32)),
+        mark: Option<String>,
+        run: RunProps,
+        size: f32,
+    ) {
         let last_text = pieces
             .iter()
             .rposition(|p| matches!(p, Piece::Text(spans) if spans.iter().any(|s| !s.text.trim().is_empty())));
@@ -1380,12 +1592,13 @@ impl Reader<'_> {
         for (at, piece) in pieces.into_iter().enumerate() {
             match piece {
                 Piece::PageBreak => self.new_page(),
-                Piece::Picture(picture) => self.blocks.push(Block::Picture(Some(picture))),
+                Piece::Picture(picture, fit) => self.blocks.push(Block::Picture(Some(picture), fit)),
                 Piece::Text(mut spans) => {
                     if !spans.iter().any(|s| !s.text.trim().is_empty()) {
                         continue;
                     }
                     let mut style = style.clone();
+                    let mut sides = sides;
                     if !first {
                         style.before = 0.0;
                         style.indent = false;
@@ -1424,7 +1637,7 @@ impl Reader<'_> {
                             },
                         );
                         style.indent = false;
-                        style.left = style.left.max(18.0);
+                        sides.0 = sides.0.max(18.0);
                     }
                     // a paragraph with no indent and no space above, after another such: the layout may mark where it begins
                     // (the item of a list has its mark)
@@ -1435,6 +1648,9 @@ impl Reader<'_> {
                         && first
                         && matches!(self.blocks.last(), Some(Block::Paragraph { style: s, .. }) if s.loose && !s.code && s.after == 0.0);
                     first = false;
+                    if sides != (0.0, 0.0) {
+                        self.sides.insert(self.blocks.len(), sides);
+                    }
                     self.blocks.push(Block::Paragraph { spans, style });
                 }
             }
@@ -1503,7 +1719,13 @@ impl Reader<'_> {
             })
             .collect();
         let mut table = book::Table::default();
+        let mut cells_left = book::MAX_CELLS;
         for (r, row) in grid.iter().enumerate() {
+            // a row past the most cells of a table is left out, and those after it
+            let Some(left) = cells_left.checked_sub(row.len()) else {
+                break;
+            };
+            cells_left = left;
             let head = rows[r]
                 .children()
                 .find(|c| c.is_element() && c.tag_name().name() == "trPr")
@@ -1522,13 +1744,19 @@ impl Reader<'_> {
                 } else {
                     1
                 };
-                let (text, bold) = self.cell_text(*cell, depth + 1);
+                let (paragraphs, bold) = self.cell_paragraphs(*cell, depth + 1);
+                let paragraphs = book::Cell::limited(paragraphs);
                 cells.push(book::Cell {
-                    text,
+                    blocks: book::Cell::blocks_of(&paragraphs),
+                    paragraphs,
                     columns: *span,
                     rows: down,
                     head,
                     bold: head || bold,
+                    align: None,
+                    valign: book::VAlign::Top,
+                    edges: [None; 4],
+                    shade: None,
                 });
             }
             table.rows.push(book::Row { cells, head });
@@ -1538,19 +1766,47 @@ impl Reader<'_> {
         }
     }
 
-    /// The text of a cell, a line for each of its paragraphs and line breaks (a table inside it a line a row), and whether all of it is
-    /// bold.
-    fn cell_text(&mut self, cell: Node<'_, '_>, depth: usize) -> (String, bool) {
-        let mut text = String::new();
-        let mut bold = true;
-        let mut any = false;
-        self.cell_lines(cell, depth, &mut text, &mut bold, &mut any);
-        let text: String = text.trim_end().chars().take(MAX_CELL_TEXT).collect();
-        (text, bold && any)
+    /// The paragraphs of a cell, a paragraph for each of its paragraphs and line breaks with the looks of their runs (a table inside it
+    /// a paragraph a row), at most `MAX_CELL_TEXT` letters; and whether all of it is bold.
+    fn cell_paragraphs(&mut self, cell: Node<'_, '_>, depth: usize) -> (Vec<Vec<Span>>, bool) {
+        let mut paragraphs = Vec::new();
+        let (mut length, mut bold, mut any) = (0usize, true, false);
+        self.cell_lines(cell, depth, &mut paragraphs, &mut length, (&mut bold, &mut any));
+        // at most `MAX_CELL_TEXT` letters, the end of a paragraph counted as one
+        let mut left = MAX_CELL_TEXT;
+        let mut out = Vec::new();
+        for paragraph in paragraphs {
+            if left == 0 {
+                break;
+            }
+            let mut kept = Vec::new();
+            for mut span in paragraph {
+                let count = span.text.chars().count();
+                if count > left {
+                    span.text = span.text.chars().take(left).collect();
+                    left = 0;
+                    kept.push(span);
+                    break;
+                }
+                left -= count;
+                kept.push(span);
+            }
+            out.push(kept);
+            left = left.saturating_sub(1);
+        }
+        (out, bold && any)
     }
 
-    fn cell_lines(&mut self, node: Node<'_, '_>, depth: usize, text: &mut String, bold: &mut bool, any: &mut bool) {
-        if depth > MAX_NEST || text.len() > MAX_CELL_TEXT {
+    /// The paragraphs of `node` (a cell, or a block inside it) added to `out`; `length` the bytes of their text so far.
+    fn cell_lines(
+        &mut self,
+        node: Node<'_, '_>,
+        depth: usize,
+        out: &mut Vec<Vec<Span>>,
+        length: &mut usize,
+        (bold, any): (&mut bool, &mut bool),
+    ) {
+        if depth > MAX_NEST || *length > MAX_CELL_TEXT {
             return;
         }
         for block in node.children().filter(|c| c.is_element()) {
@@ -1566,14 +1822,18 @@ impl Reader<'_> {
                     gathered.end_line();
                     for piece in gathered.pieces {
                         if let Piece::Text(spans) = piece {
-                            for span in &spans {
+                            let mut paragraph = Vec::with_capacity(spans.len());
+                            for mut span in spans {
                                 if !span.text.trim().is_empty() {
                                     *any = true;
                                     *bold &= span.bold;
                                 }
-                                text.push_str(&span.text.replace('\t', " "));
+                                span.text = span.text.replace('\t', " ");
+                                *length += span.text.len();
+                                paragraph.push(span);
                             }
-                            text.push('\n');
+                            *length += 1;
+                            out.push(paragraph);
                         }
                     }
                 }
@@ -1582,40 +1842,95 @@ impl Reader<'_> {
                         .children()
                         .filter(|r| r.is_element() && r.tag_name().name() == "tr")
                     {
-                        let mut line = Vec::new();
+                        // a row a paragraph, its cells parted by spaces
+                        let mut line: Vec<Span> = Vec::new();
                         for cell in row.children().filter(|c| c.is_element() && c.tag_name().name() == "tc") {
-                            let mut inner = String::new();
-                            self.cell_lines(cell, depth + 1, &mut inner, bold, any);
-                            line.push(inner.split_whitespace().collect::<Vec<_>>().join(" "));
-                            if text.len() + inner.len() > MAX_CELL_TEXT {
+                            let mut inner = Vec::new();
+                            let mut inner_length = 0;
+                            self.cell_lines(cell, depth + 1, &mut inner, &mut inner_length, (&mut *bold, &mut *any));
+                            for spans in inner {
+                                if !line.is_empty() {
+                                    line.push(Span {
+                                        text: " ".to_string(),
+                                        ..Span::default()
+                                    });
+                                }
+                                line.extend(spans);
+                            }
+                            if *length + inner_length > MAX_CELL_TEXT {
                                 break;
                             }
                         }
-                        text.push_str(line.join("   ").trim());
-                        text.push('\n');
+                        *length += line.iter().map(|s| s.text.len()).sum::<usize>() + 1;
+                        out.push(line);
                     }
                 }
                 "sdt" => {
                     if let Some(content) = child(block, "sdtContent") {
-                        self.cell_lines(content, depth + 1, text, bold, any);
+                        self.cell_lines(content, depth + 1, out, length, (&mut *bold, &mut *any));
                     }
                 }
-                "customXml" | "ins" | "moveTo" => self.cell_lines(block, depth + 1, text, bold, any),
+                "customXml" | "ins" | "moveTo" => self.cell_lines(block, depth + 1, out, length, (bold, any)),
                 _ => {}
             }
         }
     }
 }
 
+/// The size a picture of the text is shown at, as the document gives it: a DrawingML picture's `wp:extent`, in EMUs (12 700 a
+/// point), "the size of the object as displayed (the result of any scaling to the original object)" (ECMA-376 Part 1, §20.4.2.7);
+/// a VML one's, the `width` and `height` of its shape's CSS2 `style` (Part 4, §19.1.2.19). Laid out at it, made smaller to the
+/// text's width and the page (`picture_size`); a picture with neither, at its own size, a pixel a point, as before.
+fn drawn_size(node: Node<'_, '_>) -> book::Fit {
+    let extent = || {
+        let e = node
+            .descendants()
+            .find(|n| n.is_element() && n.tag_name().name() == "extent")?;
+        let emu = |name: &str| attr(e, name)?.trim().parse::<f32>().ok().map(|v| v / 12_700.0);
+        Some((emu("cx")?, emu("cy")?))
+    };
+    let shape = || {
+        let style = node
+            .descendants()
+            .find(|n| n.is_element() && n.tag_name().name() == "imagedata")?
+            .parent_element()
+            .and_then(|shape| attr(shape, "style"))?;
+        let of = |name: &str| {
+            style.split(';').find_map(|pair| {
+                let (key, value) = pair.split_once(':')?;
+                (key.trim().eq_ignore_ascii_case(name))
+                    .then(|| crate::css::length(value, book::SIZE, book::SIZE))
+                    .flatten()
+            })
+        };
+        Some((of("width")?, of("height")?))
+    };
+    match extent().or_else(shape) {
+        Some((width, height)) if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 => book::Fit {
+            width: Some((width, 0.0)),
+            height: Some(height),
+            ..book::Fit::default()
+        },
+        _ => book::Fit::default(),
+    }
+}
+
 /// The blocks of the document at `path`, read whole as a book (`book`): its paragraphs, Word's headings as the book's (levels 1 to 3
 /// the contents), lists with their bullets and numbers, tables, pictures in the text, page breaks as new pages.
 pub fn blocks(path: &Path) -> Result<Vec<Block>, DecodeError> {
-    let data = read_limited(path, MAX_BYTES)?;
-    blocks_of(&data)
+    let archive = std::sync::Arc::new(open(path)?);
+    blocks_of_archive(&archive, Some(std::sync::Arc::clone(&archive)))
 }
 
+#[cfg(test)]
 fn blocks_of(data: &[u8]) -> Result<Vec<Block>, DecodeError> {
-    let archive = Archive::new(data)?;
+    blocks_of_archive(&Archive::new(data)?, None)
+}
+
+fn blocks_of_archive(
+    archive: &Archive<'_>,
+    on_disk: Option<std::sync::Arc<Archive<'static>>>,
+) -> Result<Vec<Block>, DecodeError> {
     let body = archive.read("word/document.xml", MAX_PART).map_err(|e| match e {
         DecodeError::Unreadable(_) => unreadable("this is no Word document (no word/document.xml)"),
         other => other,
@@ -1629,8 +1944,8 @@ fn blocks_of(data: &[u8]) -> Result<Vec<Block>, DecodeError> {
     let styles = styles_xml.as_ref().map(Styles::read).unwrap_or_default();
     let base = styles.resolve(None).1.size.unwrap_or(11.0).clamp(4.0, 72.0);
     let mut reader = Reader {
-        archive: &archive,
-        rels: xml::relationships(&archive, "word/document.xml"),
+        archive,
+        rels: xml::relationships(archive, "word/document.xml"),
         styles,
         numbering: numbering_xml.as_ref().map(Numbering::read).unwrap_or_default(),
         pictures: book::Pictures::default(),
@@ -1638,9 +1953,14 @@ fn blocks_of(data: &[u8]) -> Result<Vec<Block>, DecodeError> {
         base,
         empty: 0,
         last_paragraph: None,
+        sides: std::collections::HashMap::new(),
         notes: [Vec::new(), Vec::new()],
         note_formats: [String::new(), String::new()],
         in_note: false,
+        on_disk,
+        addresses: xml::external_relationships(archive, "word/document.xml"),
+        link: None,
+        fields: Vec::new(),
     };
     let root = xml.root_element();
     let body = child(root, "body").ok_or_else(|| unreadable("the document has no body"))?;
@@ -1668,11 +1988,50 @@ fn blocks_of(data: &[u8]) -> Result<Vec<Block>, DecodeError> {
     if !reader
         .blocks
         .iter()
-        .any(|b| matches!(b, Block::Paragraph { .. } | Block::Picture(_) | Block::Table(_)))
+        .any(|b| matches!(b, Block::Paragraph { .. } | Block::Picture(..) | Block::Table(_)))
     {
         return Err(unreadable("the document has no text"));
     }
-    Ok(reader.blocks)
+    // the document's language, its words hyphenated by it
+    let lang = reader.styles.lang.clone();
+    let mut blocks = into_boxes(reader.blocks, &reader.sides);
+    book::set_lang(&mut blocks, lang.as_deref());
+    book::settle_links(&mut blocks);
+    Ok(blocks)
+}
+
+/// The insets Word gives its paragraphs (`w:ind`, a list item's room for its mark) made boxes (`Block::Open`), as the layout sets
+/// paragraphs in (`book::Builder::insets_of`): each run of paragraphs set in alike in one box (a mark of the contents or an anchor
+/// in it keeps it going), the paragraphs with no insets of their own. Done when the whole document is read, so that the reader's
+/// look at the paragraph before (`contextualSpacing`, `unmarked`) sees paragraphs only. Word's insets are each a paragraph's own,
+/// not nested, so a box is never inside another.
+fn into_boxes(blocks: Vec<Block>, sides: &std::collections::HashMap<usize, (f32, f32)>) -> Vec<Block> {
+    let mut out = Vec::with_capacity(blocks.len());
+    let mut open: Option<(f32, f32)> = None;
+    for (at, block) in blocks.into_iter().enumerate() {
+        let wanted = match &block {
+            Block::Paragraph { .. } => sides.get(&at).copied(),
+            Block::Mark { .. } | Block::Anchor { .. } => open,
+            _ => None,
+        };
+        if wanted != open {
+            if open.is_some() {
+                out.push(Block::Close);
+            }
+            if let Some((left, right)) = wanted {
+                out.push(Block::Open(Box::new(book::BoxStyle {
+                    margin: [0.0, right, 0.0, left],
+                    ..book::BoxStyle::default()
+                })));
+            }
+            open = wanted;
+        }
+        out.push(block);
+    }
+    if open.is_some() {
+        out.push(Block::Close);
+    }
+    out
 }
 
 /// The title and author of the document (`dc:title`, `dc:creator` of `docProps/core.xml`), reading only that entry of the archive.
@@ -1762,6 +2121,22 @@ mod tests {
             ("word/document.xml", document.as_bytes(), true),
             ("word/styles.xml", styles.as_bytes(), true),
         ])
+    }
+
+    /// The document's language (its default run's `w:lang`) is every paragraph's, so that its words are hyphenated by it.
+    #[test]
+    fn the_documents_language_is_its_paragraphs() {
+        let styles = r#"<w:docDefaults><w:rPrDefault><w:rPr><w:lang w:val="ru-RU" w:eastAsia="ja-JP"/></w:rPr></w:rPrDefault></w:docDefaults>"#;
+        let bytes = docx("<w:p><w:r><w:t>Текст абзаца.</w:t></w:r></w:p>", styles);
+        let blocks = blocks_of(&bytes).expect("reads");
+        let langs: Vec<Option<&str>> = blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph { style, .. } => Some(style.lang.as_deref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(langs, [Some("ru-RU")]);
     }
 
     fn render(bytes: &[u8]) -> Result<RgbaImage, DecodeError> {
@@ -2062,6 +2437,50 @@ mod tests {
         );
     }
 
+    /// A picture is laid out at the size the document shows it at, not its own pixels as points: a DrawingML one's `wp:extent`
+    /// (ECMA-376 Part 1 §20.4.2.7), a VML one's `style` (Part 4 §19.1.2.19), stretched as the document stretches it; one with
+    /// neither, or with a size that is not one, at its own.
+    #[test]
+    fn a_picture_takes_the_size_the_document_shows_it_at() {
+        let drawing = |extent: &str| {
+            format!(
+                r#"<w:p><w:r><w:drawing><wp:inline>{extent}<a:graphic><a:graphicData><a:blip r:embed="rId1"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+            )
+        };
+        let vml = |style: &str| {
+            format!(
+                r#"<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape style="{style}"><v:imagedata r:id="rId1"/></v:shape></w:pict></w:r></w:p>"#
+            )
+        };
+        let body = [
+            drawing(r#"<wp:extent cx="1270000" cy="635000"/>"#),
+            vml("position:absolute; width:60pt;height:1in"),
+            drawing(""),
+            drawing(r#"<wp:extent cx="0" cy="635000"/>"#),
+            vml("width:auto;height:20pt"),
+        ]
+        .concat();
+        let blocks = blocks_of(&whole(&body)).expect("reads");
+        let fits: Vec<_> = blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Picture(Some(_), fit) => Some((fit.width, fit.height)),
+                _ => None,
+            })
+            .collect();
+        let none: (Option<(f32, f32)>, Option<f32>) = (None, None);
+        assert_eq!(
+            fits,
+            vec![
+                (Some((100.0, 0.0)), Some(50.0)),
+                (Some((60.0, 0.0)), Some(72.0)),
+                none,
+                none,
+                none,
+            ]
+        );
+    }
+
     #[test]
     fn a_table_keeps_its_spans_and_merges_and_a_picture_and_a_page_break_come_through() {
         let cell = |text: &str, extra: &str| {
@@ -2087,20 +2506,20 @@ mod tests {
             panic!("{blocks:?}");
         };
         assert!(table.rows[0].head);
-        assert_eq!(table.rows[0].cells[1].text, "Seasons");
+        assert_eq!(table.rows[0].cells[1].text(), "Seasons");
         assert_eq!(table.rows[0].cells[1].columns, 2);
         assert_eq!(
-            (table.rows[1].cells[0].text.as_str(), table.rows[1].cells[0].rows),
-            ("Apples", 2)
+            (table.rows[1].cells[0].text(), table.rows[1].cells[0].rows),
+            ("Apples".to_string(), 2)
         );
-        let lower: Vec<&str> = table.rows[2].cells.iter().map(|c| c.text.as_str()).collect();
+        let lower: Vec<String> = table.rows[2].cells.iter().map(book::Cell::text).collect();
         assert_eq!(lower, vec!["14", "28"], "the merged cell is not repeated");
         assert!(
             matches!(
                 &blocks[1..4],
                 [
                     Block::Paragraph { .. },
-                    Block::Picture(Some(_)),
+                    Block::Picture(Some(_), _),
                     Block::Paragraph { .. }
                 ]
             ),
@@ -2123,6 +2542,59 @@ mod tests {
         let laid = book::lay_out(&blocks, usize::MAX);
         assert_eq!(laid.pages.len(), 2);
         assert!(laid.pages[1].text.contains("frame"));
+    }
+
+    #[test]
+    fn paragraphs_set_in_are_boxes_a_run_set_in_alike_one_box() {
+        let indented = |left: u32, text: &str| {
+            format!(
+                r#"<w:p><w:pPr><w:ind w:left="{left}" w:right="{left}"/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
+            )
+        };
+        let body = format!(
+            "{}{}{}{}{}",
+            para("Normal", "Flush."),
+            indented(720, "In one."),
+            indented(720, "In two."),
+            indented(1440, "Further."),
+            para("Normal", "Flush again.")
+        );
+        let blocks = blocks_of(&whole(&body)).expect("reads");
+        // each paragraph with the box it is in (its margins at the left and right)
+        let mut open: Option<[f32; 2]> = None;
+        let mut boxes = 0;
+        let mut placed: Vec<(String, Option<[f32; 2]>)> = Vec::new();
+        for block in &blocks {
+            match block {
+                Block::Open(b) => {
+                    assert!(open.is_none(), "a box inside another: {blocks:?}");
+                    open = Some([b.margin[3], b.margin[1]]);
+                    boxes += 1;
+                }
+                Block::Close => open = None,
+                Block::Paragraph { spans, .. } => {
+                    placed.push((spans.iter().map(|s| s.text.as_str()).collect(), open));
+                }
+                _ => {}
+            }
+        }
+        let inside = |text: &str| placed.iter().find(|(t, _)| t == text).map(|(_, b)| *b).expect(text);
+        // 720 twips are 36 points; two paragraphs set in alike share a box
+        assert_eq!(inside("In one."), Some([36.0, 36.0]));
+        assert_eq!(inside("In two."), Some([36.0, 36.0]));
+        assert_eq!(inside("Further."), Some([72.0, 72.0]));
+        assert_eq!((inside("Flush."), inside("Flush again.")), (None, None));
+        assert_eq!(boxes, 2);
+        // and the layout sets them in by those boxes
+        let laid = book::lay_out(&blocks, usize::MAX);
+        let left_of = |word: &str| {
+            laid.pages[0]
+                .words
+                .iter()
+                .find(|w| w.text == word)
+                .map_or(i32::MIN, |w| w.rect.left)
+        };
+        assert!(left_of("In") > left_of("Flush.") && left_of("Further.") > left_of("In"));
     }
 
     #[test]
@@ -2174,6 +2646,76 @@ mod tests {
             <w:p><m:oMath><m:r><m:t>x+1</m:t></m:r></m:oMath></w:p>"#;
         let blocks = blocks_of(&whole(body)).expect("reads");
         assert_eq!(texts(&blocks), vec!["In a control", "Beside", "In a box", "x+1"]);
+    }
+
+    /// Links: an address of the web (`r:id` of an external relationship), a bookmark (`w:anchor`), the fields HYPERLINK and PAGEREF; a
+    /// bookmark is the place of a link; an address that is no address of the web (`file:`) is no link; a bookmark no link leads to is
+    /// no anchor.
+    #[test]
+    fn hyperlinks_and_fields_are_links_and_bookmarks_are_their_places() {
+        let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId5" Type="hyperlink" Target="https://example.org/a?b=1" TargetMode="External"/><Relationship Id="rId6" Type="hyperlink" Target="file:///c:/secret.txt" TargetMode="External"/></Relationships>"#;
+        let body = r#"<w:p><w:r><w:t xml:space="preserve">See </w:t></w:r><w:hyperlink r:id="rId5"><w:r><w:t>the site</w:t></w:r></w:hyperlink><w:r><w:t xml:space="preserve"> and </w:t></w:r><w:hyperlink w:anchor="chap"><w:r><w:t>the chapter</w:t></w:r></w:hyperlink><w:r><w:t xml:space="preserve"> and </w:t></w:r><w:hyperlink r:id="rId6"><w:r><w:t>a file</w:t></w:r></w:hyperlink><w:r><w:t xml:space="preserve"> and </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> HYPERLINK "mailto:a@b.org" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>mail</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t xml:space="preserve"> and </w:t></w:r><w:fldSimple w:instr=" PAGEREF unused \h "><w:r><w:t>7</w:t></w:r></w:fldSimple></w:p><w:p><w:bookmarkStart w:id="1" w:name="chap"/><w:bookmarkStart w:id="2" w:name="unused2"/><w:r><w:t>Chapter</w:t></w:r></w:p>"#;
+        let document = format!(
+            r#"<?xml version="1.0"?><w:document {W} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>{body}</w:body></w:document>"#
+        );
+        let bytes = zip(&[
+            ("word/document.xml", document.as_bytes(), true),
+            ("word/_rels/document.xml.rels", rels.as_bytes(), false),
+        ]);
+        let blocks = blocks_of(&bytes).expect("reads");
+        let links: Vec<(String, String)> = blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph { spans, .. } => Some(spans),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|s| s.link.as_ref().map(|l| (s.text.clone(), l.to.to_string())))
+            .collect();
+        assert_eq!(
+            links,
+            vec![
+                ("the site".to_string(), "https://example.org/a?b=1".to_string()),
+                ("the chapter".to_string(), "#chap".to_string()),
+                ("mail".to_string(), "mailto:a@b.org".to_string()),
+                ("7".to_string(), "#unused".to_string()),
+            ],
+            "the file: link is none; a PAGEREF to a bookmark the document lacks is a link all the same (it leads nowhere)"
+        );
+        let anchors: Vec<&str> = blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Anchor { id, .. } => Some(&**id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(anchors, vec!["#chap"], "only the bookmark a link leads to is a place");
+    }
+
+    /// The limits of the reader hold, counted and not timed (the hostile test of the same files, `core/tests/hostile.rs`, asks only that
+    /// they end): the rows of a table are read to `MAX_ROWS`, the cells of a row to `MAX_COLUMNS`, and the empty paragraphs met in a
+    /// row are `MAX_EMPTY` spaces however many there are.
+    #[test]
+    fn the_rows_columns_and_empty_paragraphs_read_stop_at_their_limits() {
+        let table = |blocks: &[Block]| {
+            blocks
+                .iter()
+                .find_map(|b| match b {
+                    Block::Table(t) => Some(t.rows.iter().map(|r| r.cells.len()).collect::<Vec<_>>()),
+                    _ => None,
+                })
+                .expect("a table")
+        };
+        let rows = "<w:tr><w:tc><w:p><w:r><w:t>row</w:t></w:r></w:p></w:tc></w:tr>".repeat(MAX_ROWS + 1000);
+        let blocks = blocks_of(&docx(&format!("<w:tbl>{rows}</w:tbl>"), "")).expect("reads");
+        assert_eq!(table(&blocks).len(), MAX_ROWS, "the rows read");
+        let cells = "<w:tc><w:p><w:r><w:t>c</w:t></w:r></w:p></w:tc>".repeat(MAX_COLUMNS + 100);
+        let blocks = blocks_of(&docx(&format!("<w:tbl><w:tr>{cells}</w:tr></w:tbl>"), "")).expect("reads");
+        assert_eq!(table(&blocks), vec![MAX_COLUMNS], "the cells of the row read");
+        let body = format!("<w:p><w:r><w:t>text</w:t></w:r></w:p>{}", "<w:p/>".repeat(10_000));
+        let blocks = blocks_of(&docx(&body, "")).expect("reads");
+        let spaces = blocks.iter().filter(|b| matches!(b, Block::Space(_))).count();
+        assert_eq!(spaces, MAX_EMPTY, "the empty paragraphs in a row");
     }
 
     #[test]

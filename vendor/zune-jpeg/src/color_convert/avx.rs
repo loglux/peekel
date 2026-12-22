@@ -50,18 +50,16 @@ pub union YmmRegister {
     // both are 32 when using std::mem::size_of
     mm256: __m256i,
     // for avx color conversion
-    array: [i16; 16]
+    array: [i16; 16],
 }
 
-const R_AVX_COEF: i32 =
-    i32::from_ne_bytes([CR_FRAC.to_ne_bytes()[0], CR_FRAC.to_ne_bytes()[1], 0, 0]);
-const B_AVX_COEF: i32 =
-    i32::from_ne_bytes([0, 0, CB_FRAC.to_ne_bytes()[0], CB_FRAC.to_ne_bytes()[1]]);
+const R_AVX_COEF: i32 = i32::from_ne_bytes([CR_FRAC.to_ne_bytes()[0], CR_FRAC.to_ne_bytes()[1], 0, 0]);
+const B_AVX_COEF: i32 = i32::from_ne_bytes([0, 0, CB_FRAC.to_ne_bytes()[0], CB_FRAC.to_ne_bytes()[1]]);
 const G_COEF_AVX_COEF: i32 = i32::from_ne_bytes([
     C_G_CR_FRAC.to_ne_bytes()[0],
     C_G_CR_FRAC.to_ne_bytes()[1],
     C_G_CB_FRAC.to_ne_bytes()[0],
-    C_G_CB_FRAC.to_ne_bytes()[1]
+    C_G_CB_FRAC.to_ne_bytes()[1],
 ]);
 
 //--------------------------------------------------------------------------------------------------
@@ -85,9 +83,7 @@ const G_COEF_AVX_COEF: i32 = i32::from_ne_bytes([
 /// - `out`: The output  array where we store our converted items
 /// - `offset`: The position from 0 where we write these RGB values
 #[inline(always)]
-pub fn ycbcr_to_rgb_avx2(
-    y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize
-) {
+pub fn ycbcr_to_rgb_avx2(y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize) {
     // call this in another function to tell RUST to vectorize this
     // storing
     // SAFETY: Runtime dispatch selects this converter only when AVX2 is available.
@@ -98,9 +94,7 @@ pub fn ycbcr_to_rgb_avx2(
 }
 
 #[inline(always)]
-pub fn ycbcr_to_bgr_avx2(
-    y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize
-) {
+pub fn ycbcr_to_bgr_avx2(y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize) {
     // SAFETY: Runtime dispatch selects this converter only when AVX2 is available.
     // Direct test calls perform the same feature check.
     unsafe {
@@ -111,10 +105,18 @@ pub fn ycbcr_to_bgr_avx2(
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn ycbcr_to_rgb_avx2_1<const BGR: bool>(
-    y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize
+    y: &[i16; 16],
+    cb: &[i16; 16],
+    cr: &[i16; 16],
+    out: &mut [u8],
+    offset: &mut usize,
 ) {
     // check if we have enough space to write.
-    let out: &mut [u8; 48] = out.get_mut(*offset..*offset + 48).expect("Slice to small cannot write").try_into().unwrap();
+    let out: &mut [u8; 48] = out
+        .get_mut(*offset..*offset + 48)
+        .expect("Slice to small cannot write")
+        .try_into()
+        .unwrap();
 
     let (mut r, mut g, mut b) = ycbcr_to_rgb_baseline_no_clamp(y, cb, cr);
 
@@ -131,16 +133,13 @@ unsafe fn ycbcr_to_rgb_avx2_1<const BGR: bool>(
     b = _mm256_permute4x64_epi64::<{ shuffle(3, 1, 2, 0) }>(b);
 
     let sh_r = _mm256_setr_epi8(
-        0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14, 9, 4, 15, 10, 5, 0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14,
-        9, 4, 15, 10, 5
+        0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14, 9, 4, 15, 10, 5, 0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14, 9, 4, 15, 10, 5,
     );
     let sh_g = _mm256_setr_epi8(
-        5, 0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14, 9, 4, 15, 10, 5, 0, 11, 6, 1, 12, 7, 2, 13, 8, 3,
-        14, 9, 4, 15, 10
+        5, 0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14, 9, 4, 15, 10, 5, 0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14, 9, 4, 15, 10,
     );
     let sh_b = _mm256_setr_epi8(
-        10, 5, 0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14, 9, 4, 15, 10, 5, 0, 11, 6, 1, 12, 7, 2, 13, 8,
-        3, 14, 9, 4, 15
+        10, 5, 0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14, 9, 4, 15, 10, 5, 0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14, 9, 4, 15,
     );
 
     let r0 = _mm256_shuffle_epi8(r, sh_r);
@@ -148,12 +147,10 @@ unsafe fn ycbcr_to_rgb_avx2_1<const BGR: bool>(
     let b0 = _mm256_shuffle_epi8(b, sh_b);
 
     let m0 = _mm256_setr_epi8(
-        0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1,
-        0, 0, -1, 0, 0
+        0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0,
     );
     let m1 = _mm256_setr_epi8(
-        0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0,
-        -1, 0, 0, -1, 0
+        0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0,
     );
 
     let p0 = _mm256_blendv_epi8(_mm256_blendv_epi8(r0, g0, m0), b0, m1);
@@ -177,9 +174,7 @@ unsafe fn ycbcr_to_rgb_avx2_1<const BGR: bool>(
 ///
 /// This is used by the `ycbcr_to_rgba_avx` and `ycbcr_to_rgbx` conversion
 /// routines
-unsafe fn ycbcr_to_rgb_baseline_no_clamp(
-    y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16]
-) -> (__m256i, __m256i, __m256i) {
+unsafe fn ycbcr_to_rgb_baseline_no_clamp(y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16]) -> (__m256i, __m256i, __m256i) {
     // Load values into a register
     //
     let y_c = _mm256_loadu_si256(y.as_ptr().cast());
@@ -215,18 +210,13 @@ unsafe fn ycbcr_to_rgb_baseline_no_clamp(
     let cr = _mm256_sub_epi16(cr_c, uv_bias);
     let r = _mm256_add_epi16(_mm256_add_epi16(y_c, cr), fraction(cr_coeff));
     let g = _mm256_add_epi16(_mm256_sub_epi16(y_c, cr), fraction(cg_coeff));
-    let b = _mm256_add_epi16(
-        _mm256_add_epi16(y_c, _mm256_slli_epi16::<1>(cb)),
-        fraction(cb_coeff)
-    );
+    let b = _mm256_add_epi16(_mm256_add_epi16(y_c, _mm256_slli_epi16::<1>(cb)), fraction(cb_coeff));
 
     return (r, g, b);
 }
 
 #[inline(always)]
-pub fn ycbcr_to_rgba_avx2(
-    y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize
-) {
+pub fn ycbcr_to_rgba_avx2(y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize) {
     // SAFETY: Runtime dispatch selects this converter only when AVX2 is available.
     // Direct test calls perform the same feature check.
     unsafe {
@@ -235,9 +225,7 @@ pub fn ycbcr_to_rgba_avx2(
 }
 
 #[inline(always)]
-pub fn ycbcr_to_bgra_avx2(
-    y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize
-) {
+pub fn ycbcr_to_bgra_avx2(y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize) {
     // SAFETY: Runtime dispatch selects this converter only when AVX2 is available.
     // Direct test calls perform the same feature check.
     unsafe {
@@ -337,10 +325,6 @@ mod safety_tests {
         let mut offset = 50usize;
         ycbcr_to_rgb_avx2(&y, &cb, &cr, &mut out, &mut offset);
         assert_eq!(out[0], 0xAA, "function wrote at start of buffer (offset 0)");
-        assert_ne!(
-            out[50], 0xAA,
-            "function did NOT write at offset=50 as the API implies"
-        );
+        assert_ne!(out[50], 0xAA, "function did NOT write at offset=50 as the API implies");
     }
-
 }

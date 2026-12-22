@@ -1038,6 +1038,10 @@ impl Grid {
                 continue;
             }
             let font = Font {
+                before: 0.0,
+                after: 0.0,
+                letter_spacing: 0.0,
+                word_spacing: 0.0,
                 size: cell.font.size,
                 bold: cell.font.bold,
                 italic: cell.font.italic,
@@ -1045,6 +1049,7 @@ impl Grid {
                 strike: false,
                 colour: cell.font.colour.unwrap_or([0, 0, 0]),
                 family: cell.font.family.clone(),
+                named: 0,
             };
             let align = match cell.style.align.as_deref() {
                 Some("center" | "centerContinuous") => Align::Center,

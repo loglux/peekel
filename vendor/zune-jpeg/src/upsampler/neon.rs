@@ -7,12 +7,18 @@
  */
 
 #[cfg(target_arch = "aarch64")]
-use core::arch::aarch64::{vdupq_n_s16, vld1q_s16, vaddq_s16, vmulq_s16, vshrq_n_s16, vzip1q_s16, vzip2q_s16, vst1q_s16};
+use core::arch::aarch64::{
+    vaddq_s16, vdupq_n_s16, vld1q_s16, vmulq_s16, vshrq_n_s16, vst1q_s16, vzip1q_s16, vzip2q_s16,
+};
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 pub unsafe fn upsample_horizontal_neon(
-    input: &[i16], _in_near: &[i16], _in_far: &[i16], _scratch: &mut [i16], output: &mut [i16]
+    input: &[i16],
+    _in_near: &[i16],
+    _in_far: &[i16],
+    _scratch: &mut [i16],
+    output: &mut [i16],
 ) {
     unsafe { upsample_horizontal_filtered::<2, 1, 2>(input, output) }
 }
@@ -20,7 +26,8 @@ pub unsafe fn upsample_horizontal_neon(
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 unsafe fn upsample_horizontal_filtered<const SHIFT: i32, const EVEN: i16, const ODD: i16>(
-    input: &[i16], output: &mut [i16]
+    input: &[i16],
+    output: &mut [i16],
 ) {
     assert_eq!(input.len() * 2, output.len());
     assert!(input.len() > 2);
@@ -44,19 +51,12 @@ unsafe fn upsample_horizontal_filtered<const SHIFT: i32, const EVEN: i16, const 
         let out_ptr = output.as_mut_ptr();
 
         // SAFETY: The input is 10 * 16 bit long, so the loads are safe.
-        let (v_prev, v_curr, v_next) = unsafe {
-            (
-                vld1q_s16(in_ptr),
-                vld1q_s16(in_ptr.add(1)),
-                vld1q_s16(in_ptr.add(2))
-            )
-        };
+        let (v_prev, v_curr, v_next) =
+            unsafe { (vld1q_s16(in_ptr), vld1q_s16(in_ptr.add(1)), vld1q_s16(in_ptr.add(2))) };
 
         let v_common = vmulq_s16(v_curr, v_three);
-        let v_even = vshrq_n_s16::<SHIFT>(
-            vaddq_s16(vaddq_s16(v_common, v_prev), v_even_bias));
-        let v_odd = vshrq_n_s16::<SHIFT>(
-            vaddq_s16(vaddq_s16(v_common, v_next), v_odd_bias));
+        let v_even = vshrq_n_s16::<SHIFT>(vaddq_s16(vaddq_s16(v_common, v_prev), v_even_bias));
+        let v_odd = vshrq_n_s16::<SHIFT>(vaddq_s16(vaddq_s16(v_common, v_next), v_odd_bias));
 
         let v_res_1 = vzip1q_s16(v_even, v_odd);
         let v_res_2 = vzip2q_s16(v_even, v_odd);
@@ -68,11 +68,7 @@ unsafe fn upsample_horizontal_filtered<const SHIFT: i32, const EVEN: i16, const 
         }
     };
 
-    for (input, output) in input
-        .windows(10)
-        .step_by(8)
-        .zip(output[2..].chunks_exact_mut(16))
-    {
+    for (input, output) in input.windows(10).step_by(8).zip(output[2..].chunks_exact_mut(16)) {
         upsample8(input.try_into().unwrap(), output.try_into().unwrap());
     }
 
@@ -92,7 +88,11 @@ unsafe fn upsample_horizontal_filtered<const SHIFT: i32, const EVEN: i16, const 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 pub unsafe fn upsample_vertical_neon(
-    input: &[i16], in_near: &[i16], in_far: &[i16], _scratch: &mut [i16], output: &mut [i16]
+    input: &[i16],
+    in_near: &[i16],
+    in_far: &[i16],
+    _scratch: &mut [i16],
+    output: &mut [i16],
 ) {
     unsafe { upsample_vertical_filtered::<true>(input, in_near, in_far, output) }
 }
@@ -100,7 +100,10 @@ pub unsafe fn upsample_vertical_neon(
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 unsafe fn upsample_vertical_filtered<const ROUND: bool>(
-    input: &[i16], in_near: &[i16], in_far: &[i16], output: &mut [i16]
+    input: &[i16],
+    in_near: &[i16],
+    in_far: &[i16],
+    output: &mut [i16],
 ) {
     assert_eq!(input.len() * 2, output.len());
     assert_eq!(in_near.len(), input.len());
@@ -119,36 +122,37 @@ unsafe fn upsample_vertical_filtered<const ROUND: bool>(
     let v_one = vdupq_n_s16(1);
     let v_two = vdupq_n_s16(2);
 
-    let upsample8 = |input: &[i16; 8],
-                     in_near: &[i16; 8],
-                     in_far: &[i16; 8],
-                     out_top: &mut [i16; 8],
-                     out_bottom: &mut [i16; 8]| {
-        // SAFETY: Inputs are all 8 * 16 bit long, so the loads are safe.
-        let (v_in, v_near, v_far) = unsafe {
-            (
-                vld1q_s16(input.as_ptr()),
-                vld1q_s16(in_near.as_ptr()),
-                vld1q_s16(in_far.as_ptr())
-            )
+    let upsample8 =
+        |input: &[i16; 8], in_near: &[i16; 8], in_far: &[i16; 8], out_top: &mut [i16; 8], out_bottom: &mut [i16; 8]| {
+            // SAFETY: Inputs are all 8 * 16 bit long, so the loads are safe.
+            let (v_in, v_near, v_far) = unsafe {
+                (
+                    vld1q_s16(input.as_ptr()),
+                    vld1q_s16(in_near.as_ptr()),
+                    vld1q_s16(in_far.as_ptr()),
+                )
+            };
+
+            let v_common = vmulq_s16(v_in, v_three);
+            let top = vaddq_s16(v_common, v_near);
+            let bottom = vaddq_s16(v_common, v_far);
+            let v_out_top = if ROUND {
+                vshrq_n_s16::<2>(vaddq_s16(top, v_one))
+            } else {
+                top
+            };
+            let v_out_bottom = if ROUND {
+                vshrq_n_s16::<2>(vaddq_s16(bottom, v_two))
+            } else {
+                bottom
+            };
+
+            // SAFETY: Outputs are 8 * 16 bit long, so the stores are safe.
+            unsafe {
+                vst1q_s16(out_top.as_mut_ptr(), v_out_top);
+                vst1q_s16(out_bottom.as_mut_ptr(), v_out_bottom);
+            }
         };
-
-        let v_common = vmulq_s16(v_in, v_three);
-        let top = vaddq_s16(v_common, v_near);
-        let bottom = vaddq_s16(v_common, v_far);
-        let v_out_top = if ROUND {
-            vshrq_n_s16::<2>(vaddq_s16(top, v_one))
-        } else { top };
-        let v_out_bottom = if ROUND {
-            vshrq_n_s16::<2>(vaddq_s16(bottom, v_two))
-        } else { bottom };
-
-        // SAFETY: Outputs are 8 * 16 bit long, so the stores are safe.
-        unsafe {
-            vst1q_s16(out_top.as_mut_ptr(), v_out_top);
-            vst1q_s16(out_bottom.as_mut_ptr(), v_out_bottom);
-        }
-    };
 
     let chunks = input
         .chunks_exact(8)
@@ -163,7 +167,7 @@ unsafe fn upsample_vertical_filtered<const ROUND: bool>(
             in_near.try_into().unwrap(),
             in_far.try_into().unwrap(),
             out_top.try_into().unwrap(),
-            out_bottom.try_into().unwrap()
+            out_bottom.try_into().unwrap(),
         );
     }
 
@@ -184,7 +188,11 @@ unsafe fn upsample_vertical_filtered<const ROUND: bool>(
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 pub unsafe fn upsample_hv_neon(
-    input: &[i16], in_near: &[i16], in_far: &[i16], scratch_space: &mut [i16], output: &mut [i16]
+    input: &[i16],
+    in_near: &[i16],
+    in_far: &[i16],
+    scratch_space: &mut [i16],
+    output: &mut [i16],
 ) {
     assert_eq!(input.len() * 4, output.len());
 

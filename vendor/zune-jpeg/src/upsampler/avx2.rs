@@ -14,7 +14,11 @@ use core::arch::x86_64::*;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx2")]
 pub unsafe fn upsample_horizontal_avx2(
-    input: &[i16], _in_near: &[i16], _in_far: &[i16], _scratch: &mut [i16], output: &mut [i16]
+    input: &[i16],
+    _in_near: &[i16],
+    _in_far: &[i16],
+    _scratch: &mut [i16],
+    output: &mut [i16],
 ) {
     unsafe { upsample_horizontal_filtered::<2, 1, 2>(input, output) }
 }
@@ -22,7 +26,8 @@ pub unsafe fn upsample_horizontal_avx2(
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx2")]
 unsafe fn upsample_horizontal_filtered<const SHIFT: i32, const EVEN: i16, const ODD: i16>(
-    input: &[i16], output: &mut [i16]
+    input: &[i16],
+    output: &mut [i16],
 ) {
     assert_eq!(input.len() * 2, output.len());
     assert!(input.len() > 2);
@@ -55,10 +60,8 @@ unsafe fn upsample_horizontal_filtered<const SHIFT: i32, const EVEN: i16, const 
         };
 
         let v_common = _mm256_mullo_epi16(v_curr, v_three);
-        let v_even = _mm256_srai_epi16::<SHIFT>(
-            _mm256_add_epi16(_mm256_add_epi16(v_common, v_prev), v_even_bias));
-        let v_odd = _mm256_srai_epi16::<SHIFT>(
-            _mm256_add_epi16(_mm256_add_epi16(v_common, v_next), v_odd_bias));
+        let v_even = _mm256_srai_epi16::<SHIFT>(_mm256_add_epi16(_mm256_add_epi16(v_common, v_prev), v_even_bias));
+        let v_odd = _mm256_srai_epi16::<SHIFT>(_mm256_add_epi16(_mm256_add_epi16(v_common, v_next), v_odd_bias));
 
         let v_res_1 = _mm256_unpacklo_epi16(v_even, v_odd);
         let v_res_2 = _mm256_unpackhi_epi16(v_even, v_odd);
@@ -73,11 +76,7 @@ unsafe fn upsample_horizontal_filtered<const SHIFT: i32, const EVEN: i16, const 
         }
     };
 
-    for (input, output) in input
-        .windows(18)
-        .step_by(16)
-        .zip(output[2..].chunks_exact_mut(32))
-    {
+    for (input, output) in input.windows(18).step_by(16).zip(output[2..].chunks_exact_mut(32)) {
         upsample16(input.try_into().unwrap(), output.try_into().unwrap());
     }
 
@@ -97,7 +96,11 @@ unsafe fn upsample_horizontal_filtered<const SHIFT: i32, const EVEN: i16, const 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx2")]
 pub unsafe fn upsample_vertical_avx2(
-    input: &[i16], in_near: &[i16], in_far: &[i16], _scratch: &mut [i16], output: &mut [i16]
+    input: &[i16],
+    in_near: &[i16],
+    in_far: &[i16],
+    _scratch: &mut [i16],
+    output: &mut [i16],
 ) {
     unsafe { upsample_vertical_filtered::<true>(input, in_near, in_far, output) }
 }
@@ -105,7 +108,10 @@ pub unsafe fn upsample_vertical_avx2(
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx2")]
 unsafe fn upsample_vertical_filtered<const ROUND: bool>(
-    input: &[i16], in_near: &[i16], in_far: &[i16], output: &mut [i16]
+    input: &[i16],
+    in_near: &[i16],
+    in_far: &[i16],
+    output: &mut [i16],
 ) {
     assert_eq!(input.len() * 2, output.len());
     assert_eq!(in_near.len(), input.len());
@@ -143,10 +149,14 @@ unsafe fn upsample_vertical_filtered<const ROUND: bool>(
         let bottom = _mm256_add_epi16(v_common, v_far);
         let v_out_top = if ROUND {
             _mm256_srai_epi16::<2>(_mm256_add_epi16(top, v_one))
-        } else { top };
+        } else {
+            top
+        };
         let v_out_bottom = if ROUND {
             _mm256_srai_epi16::<2>(_mm256_add_epi16(bottom, v_two))
-        } else { bottom };
+        } else {
+            bottom
+        };
 
         // SAFETY: Outputs are 16 * 16 bit long, so the stores are safe.
         unsafe {
@@ -190,7 +200,11 @@ unsafe fn upsample_vertical_filtered<const ROUND: bool>(
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx2")]
 pub unsafe fn upsample_hv_avx2(
-    input: &[i16], in_near: &[i16], in_far: &[i16], scratch_space: &mut [i16], output: &mut [i16]
+    input: &[i16],
+    in_near: &[i16],
+    in_far: &[i16],
+    scratch_space: &mut [i16],
+    output: &mut [i16],
 ) {
     assert_eq!(input.len() * 4, output.len());
     assert!(input.len() * 2 <= scratch_space.len());

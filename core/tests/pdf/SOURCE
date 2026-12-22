@@ -45,3 +45,14 @@ broken-loca.pdf  written by tools/golden/make-test-pdfs.py too (7 December 2026)
 missing-page.pdf  written by tools/golden/make-test-pdfs.py too (7 December 2026): three pages of 200 x 100 points, red, green and
           blue, the green one's object overwritten with zeros (its place in the cross-reference table kept), as in a damaged copy of
           a book. core/tests/pdf.rs. No licence question.
+
+not-embedded-glyph-ids.pdf  written by tools/golden/make-test-pdfs.py too (21 December 2026): one page of 300 x 240 points, four lines of
+          the same text in a composite font (Type0, Identity-H) named `Arial,Bold` that the file does not hold, the codes the glyphs'
+          numbers in Arial; the first line's font has a copy of the predefined Identity-H CMap as its ToUnicode (as pdf.js's
+          issue5801.pdf has), the second none, the third a copy under another name, the fourth a copy with bfchar entries that name
+          letters. core/src/pdf_fonts.rs's test draws it: the first three lines must be alike, the fourth not. No licence question.
+
+links.pdf  written by tools/golden/make-test-pdfs.py too (21 December 2026): three pages of 300 x 200 points. Page 1 has seven
+          annotations: a link to an address of the web, a link to page 3 (a `GoTo` action), a link to page 2 by its `/Dest`, and four that
+          lead nowhere here (a `file:` address, `GoToR`, a hidden link, a text note); page 2 is turned (/Rotate 90) and has a link at the
+          bottom left of its page, to page 1; page 3 has none. core/src/pdf_links.rs's tests read it. No licence question.

@@ -12,14 +12,16 @@ const LANES: usize = 16;
 type V = Simd<i16, LANES>;
 
 pub fn upsample_horizontal_simd(
-    input: &[i16], _in_near: &[i16], _in_far: &[i16], _scratch: &mut [i16], output: &mut [i16]
+    input: &[i16],
+    _in_near: &[i16],
+    _in_far: &[i16],
+    _scratch: &mut [i16],
+    output: &mut [i16],
 ) {
     upsample_horizontal_filtered::<2, 1, 2>(input, output);
 }
 
-fn upsample_horizontal_filtered<const SHIFT: i32, const EVEN: i16, const ODD: i16>(
-    input: &[i16], output: &mut [i16]
-) {
+fn upsample_horizontal_filtered<const SHIFT: i32, const EVEN: i16, const ODD: i16>(input: &[i16], output: &mut [i16]) {
     assert_eq!(input.len() * 2, output.len());
     assert!(input.len() > 2);
 
@@ -53,11 +55,7 @@ fn upsample_horizontal_filtered<const SHIFT: i32, const EVEN: i16, const ODD: i1
         v_res_2.copy_to_slice(&mut output[LANES..2 * LANES]);
     };
 
-    for (input, output) in input
-        .windows(18)
-        .step_by(16)
-        .zip(output[2..].chunks_exact_mut(32))
-    {
+    for (input, output) in input.windows(18).step_by(16).zip(output[2..].chunks_exact_mut(32)) {
         upsample16(input.try_into().unwrap(), output.try_into().unwrap());
     }
 
@@ -75,14 +73,16 @@ fn upsample_horizontal_filtered<const SHIFT: i32, const EVEN: i16, const ODD: i1
 }
 
 pub fn upsample_vertical_simd(
-    input: &[i16], in_near: &[i16], in_far: &[i16], _scratch_space: &mut [i16], output: &mut [i16]
+    input: &[i16],
+    in_near: &[i16],
+    in_far: &[i16],
+    _scratch_space: &mut [i16],
+    output: &mut [i16],
 ) {
     upsample_vertical_filtered::<true>(input, in_near, in_far, output);
 }
 
-fn upsample_vertical_filtered<const ROUND: bool>(
-    input: &[i16], in_near: &[i16], in_far: &[i16], output: &mut [i16]
-) {
+fn upsample_vertical_filtered<const ROUND: bool>(input: &[i16], in_near: &[i16], in_far: &[i16], output: &mut [i16]) {
     assert_eq!(input.len() * 2, output.len());
     assert_eq!(in_near.len(), input.len());
     assert_eq!(in_far.len(), input.len());
@@ -139,10 +139,10 @@ fn upsample_vertical_filtered<const ROUND: bool>(
     // Upsample the remainder. This may have some overlap, but that's fine.
     // Edition upgrade will fix this nested awfulness.
     if let Some(rest) = input.last_chunk::<16>() {
-        if let Some( rest_near) = in_near.last_chunk::<16>() {
-            if let Some( rest_far) = in_far.last_chunk::<16>() {
-                if let Some( rest_top) = out_top.last_chunk_mut::<16>() {
-                    if let Some(  rest_bottom) = out_bottom.last_chunk_mut::<16>() {
+        if let Some(rest_near) = in_near.last_chunk::<16>() {
+            if let Some(rest_far) = in_far.last_chunk::<16>() {
+                if let Some(rest_top) = out_top.last_chunk_mut::<16>() {
+                    if let Some(rest_bottom) = out_bottom.last_chunk_mut::<16>() {
                         upsample16(rest, rest_near, rest_far, rest_top, rest_bottom);
                     }
                 }
@@ -151,11 +151,9 @@ fn upsample_vertical_filtered<const ROUND: bool>(
     }
 }
 
-pub fn upsample_hv_simd(
-    input: &[i16], in_near: &[i16], in_far: &[i16], scratch_space: &mut [i16], output: &mut [i16]
-) {
+pub fn upsample_hv_simd(input: &[i16], in_near: &[i16], in_far: &[i16], scratch_space: &mut [i16], output: &mut [i16]) {
     assert_eq!(input.len() * 4, output.len());
-    
+
     assert!(input.len() * 2 <= scratch_space.len());
     let scratch_space = &mut scratch_space[..input.len() * 2];
 

@@ -17,8 +17,8 @@ use zune_core::bytestream::ZByteReaderTrait;
 use crate::decoder::{IDCTPtr, McuDecodeOutput, MAX_COMPONENTS};
 use crate::errors::DecodeErrors;
 use crate::idct::scalar::{
-    idct_scaled_10x10, idct_scaled_12x12, idct_scaled_14x14, idct_scaled_1x1, idct_scaled_2x2,
-    idct_scaled_3x3, idct_scaled_4x4, idct_scaled_5x5, idct_scaled_6x6, idct_scaled_7x7
+    idct_scaled_10x10, idct_scaled_12x12, idct_scaled_14x14, idct_scaled_1x1, idct_scaled_2x2, idct_scaled_3x3,
+    idct_scaled_4x4, idct_scaled_5x5, idct_scaled_6x6, idct_scaled_7x7,
 };
 use crate::worker::color_convert;
 use crate::JpegDecoder;
@@ -26,9 +26,9 @@ use crate::JpegDecoder;
 use crate::JpegScale;
 
 pub(crate) struct ScaledDecodeState {
-    scale:    JpegScale,
-    output:   ScaledOutput,
-    complete: bool
+    scale: JpegScale,
+    output: ScaledOutput,
+    complete: bool,
 }
 
 impl<T: ZByteReaderTrait> JpegDecoder<T> {
@@ -48,7 +48,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         }
         Some((
             (usize::from(self.info.width) * scale.numerator()).div_ceil(scale.denominator()),
-            (usize::from(self.info.height) * scale.numerator()).div_ceil(scale.denominator())
+            (usize::from(self.info.height) * scale.numerator()).div_ceil(scale.denominator()),
         ))
     }
 
@@ -77,9 +77,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
     /// replays from scan start. The explicit ratio takes precedence over the
     /// scale in `DecoderOptions` for this call only. Coded metadata is unchanged.
     /// This API does not publish packed progress or progressive previews.
-    pub fn decode_scaled_into(
-        &mut self, scale: JpegScale, output: &mut [u8]
-    ) -> Result<(), DecodeErrors> {
+    pub fn decode_scaled_into(&mut self, scale: JpegScale, output: &mut [u8]) -> Result<(), DecodeErrors> {
         self.pixels_decoded = 0;
         self.progressive_displayed_scans = 0;
         self.decode_headers()?;
@@ -98,16 +96,14 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 Box::new(ScaledDecodeState {
                     scale,
                     output: ScaledOutput::new(self, scale)?,
-                    complete: false
+                    complete: false,
                 })
             }
         };
         let result = (|| {
             if !state.complete {
                 self.prepare_for_scan_decode()?;
-                self.decode_mcu_output_with_success_cleanup(&mut McuDecodeOutput::Scaled(
-                    &mut state.output
-                ))?;
+                self.decode_mcu_output_with_success_cleanup(&mut McuDecodeOutput::Scaled(&mut state.output))?;
                 state.complete = true;
             }
             state.output.pack(self, &mut output[..length])
@@ -129,31 +125,29 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
 }
 
 pub(crate) struct ScaledOutput {
-    width:  usize,
-    planes: Vec<ScaledPlane>
+    width: usize,
+    planes: Vec<ScaledPlane>,
 }
 
 struct ScaledPlane {
-    width:             usize,
-    height:            usize,
-    stride:            usize,
-    block_size:        usize,
+    width: usize,
+    height: usize,
+    stride: usize,
+    block_size: usize,
     horizontal_expand: usize,
-    vertical_expand:   usize,
-    fancy:             bool,
-    transform:         IDCTPtr,
-    samples:           Vec<i16>
+    vertical_expand: usize,
+    fancy: bool,
+    transform: IDCTPtr,
+    samples: Vec<i16>,
 }
 
 impl ScaledOutput {
-    fn new<T: ZByteReaderTrait>(
-        decoder: &JpegDecoder<T>, scale: JpegScale
-    ) -> Result<Self, DecodeErrors> {
+    fn new<T: ZByteReaderTrait>(decoder: &JpegDecoder<T>, scale: JpegScale) -> Result<Self, DecodeErrors> {
         let width = usize::from(decoder.info.width);
         let height = usize::from(decoder.info.height);
         if width == 0 || height == 0 {
             return Err(DecodeErrors::FormatStatic(
-                "scaled decoding requires known image dimensions"
+                "scaled decoding requires known image dimensions",
             ));
         }
         let minimum = 8 * scale.numerator() / scale.denominator();
@@ -192,7 +186,7 @@ impl ScaledOutput {
                 10 => idct_scaled_10x10,
                 12 => idct_scaled_12x12,
                 14 => idct_scaled_14x14,
-                _ => unreachable!()
+                _ => unreachable!(),
             };
             let stride = width.div_ceil(h_max * 8) * component.horizontal_sample * block_size;
             let rows = height.div_ceil(v_max * 8) * component.vertical_sample * block_size;
@@ -208,24 +202,26 @@ impl ScaledOutput {
                 vertical_expand: v_max * minimum / (component.vertical_sample * block_size),
                 fancy: minimum > 1,
                 transform,
-                samples: vec![128; length]
+                samples: vec![128; length],
             });
         }
         Ok(Self {
             width: (width * scale.numerator()).div_ceil(scale.denominator()),
-            planes
+            planes,
         })
     }
 
     pub(crate) fn write_block(
-        &mut self, component: usize, x: usize, y: usize, coefficients: &[i32; 64]
+        &mut self,
+        component: usize,
+        x: usize,
+        y: usize,
+        coefficients: &[i32; 64],
     ) -> Result<(), DecodeErrors> {
         let plane = self
             .planes
             .get_mut(component)
-            .ok_or(DecodeErrors::FormatStatic(
-                "invalid scaled output component"
-            ))?;
+            .ok_or(DecodeErrors::FormatStatic("invalid scaled output component"))?;
         let side = plane.block_size;
         if x >= plane.stride / side || y >= plane.samples.len() / plane.stride / side {
             return Err(DecodeErrors::FormatStatic("scaled block outside component"));
@@ -234,17 +230,11 @@ impl ScaledOutput {
         // Full-size chroma IDCTs may mutate their input. Keep the entropy
         // decoder's sparse scratch coefficients intact on every backend.
         let mut coefficients = *coefficients;
-        (plane.transform)(
-            &mut coefficients,
-            &mut plane.samples[offset..],
-            plane.stride
-        );
+        (plane.transform)(&mut coefficients, &mut plane.samples[offset..], plane.stride);
         Ok(())
     }
 
-    fn pack<T: ZByteReaderTrait>(
-        &self, decoder: &JpegDecoder<T>, output: &mut [u8]
-    ) -> Result<(), DecodeErrors> {
+    fn pack<T: ZByteReaderTrait>(&self, decoder: &JpegDecoder<T>, output: &mut [u8]) -> Result<(), DecodeErrors> {
         let padded_width = self.width.div_ceil(16) * 16;
         let mut rows: [Vec<i16>; MAX_COMPONENTS] = core::array::from_fn(|_| vec![0; padded_width]);
         let output_colorspace = decoder.options.jpeg_get_out_colorspace();
@@ -276,7 +266,7 @@ impl ScaledOutput {
                 output_colorspace,
                 row,
                 self.width,
-                padded_width
+                padded_width,
             )?;
         }
         Ok(())
@@ -292,21 +282,27 @@ impl ScaledPlane {
         let source_x = x / self.horizontal_expand;
         let source_y = y / self.vertical_expand;
         let current = self.at(source_x, source_y);
-        let adjacent_x = if x % 2 == 0 { source_x.saturating_sub(1) } else { source_x + 1 };
-        let adjacent_y = if y % 2 == 0 { source_y.saturating_sub(1) } else { source_y + 1 };
+        let adjacent_x = if x % 2 == 0 {
+            source_x.saturating_sub(1)
+        } else {
+            source_x + 1
+        };
+        let adjacent_y = if y % 2 == 0 {
+            source_y.saturating_sub(1)
+        } else {
+            source_y + 1
+        };
         match (self.horizontal_expand, self.vertical_expand) {
             (2, 1) if self.fancy && self.width > 2 => {
                 (3 * current + self.at(adjacent_x, source_y) + if x % 2 == 0 { 1 } else { 2 }) >> 2
             }
-            (1, 2) if self.fancy => {
-                (3 * current + self.at(source_x, adjacent_y) + if y % 2 == 0 { 1 } else { 2 }) >> 2
-            }
+            (1, 2) if self.fancy => (3 * current + self.at(source_x, adjacent_y) + if y % 2 == 0 { 1 } else { 2 }) >> 2,
             (2, 2) if self.fancy && self.width > 2 => {
                 let near = 3 * current + self.at(source_x, adjacent_y);
                 let far = 3 * self.at(adjacent_x, source_y) + self.at(adjacent_x, adjacent_y);
                 (3 * near + far + if x % 2 == 0 { 8 } else { 7 }) >> 4
             }
-            _ => current
+            _ => current,
         }
     }
 }

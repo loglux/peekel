@@ -24,13 +24,7 @@ const MAX_SAMP_FACTOR: usize = 4;
 
 /// Represents an up-sampler function, this function will be called to upsample
 /// a down-sampled image
-pub type UpSampler = fn(
-    input: &[i16],
-    in_near: &[i16],
-    in_far: &[i16],
-    scratch_space: &mut [i16],
-    output: &mut [i16]
-);
+pub type UpSampler = fn(input: &[i16], in_near: &[i16], in_far: &[i16], scratch_space: &mut [i16], output: &mut [i16]);
 
 /// Component Data from start of frame
 #[derive(Clone)]
@@ -83,7 +77,7 @@ pub(crate) struct Components {
     pub y: usize,
     pub sample_ratio: SampleRatios,
     // a very annoying bug
-    pub fix_an_annoying_bug: usize
+    pub fix_an_annoying_bug: usize,
 }
 
 impl Components {
@@ -148,9 +142,7 @@ impl Components {
             // Check for invalid vertical sample
             return Err(DecodeErrors::Format("Vertical sample is zero".to_string()));
         }
-        trace!(
-            "Component ID:{id:?} \tHS:{horizontal_sample} VS:{vertical_sample} QT:{quantization_table_number}"
-        );
+        trace!("Component ID:{id:?} \tHS:{horizontal_sample} VS:{vertical_sample} QT:{quantization_table_number}");
 
         Ok(Components {
             component_id: id,
@@ -181,7 +173,7 @@ impl Components {
             y: 0,
             w2: 0,
             sample_ratio: SampleRatios::None,
-            fix_an_annoying_bug: 1
+            fix_an_annoying_bug: 1,
         })
     }
     /// Setup space for upsampling
@@ -209,8 +201,7 @@ impl Components {
         let first_row_len = self.vertical_sample * self.width_stride * self.sample_ratio.sample();
         init_if_size_changed(&mut self.first_row_upsample_dest, first_row_len, 128);
 
-        let upsample_len =
-            self.width_stride * self.sample_ratio.sample() * self.fix_an_annoying_bug * 8;
+        let upsample_len = self.width_stride * self.sample_ratio.sample() * self.fix_an_annoying_bug * 8;
         init_if_size_changed(&mut self.upsample_dest, upsample_len, 0);
     }
 }
@@ -227,7 +218,7 @@ pub enum ComponentID {
     /// Red chrominance
     Cr,
     /// Q or fourth component
-    Q
+    Q,
 }
 
 #[derive(Copy, Debug, Clone, PartialEq, Eq, Default)]
@@ -237,17 +228,17 @@ pub enum SampleRatios {
     H,
     Generic(usize, usize),
     #[default]
-    None
+    None,
 }
 
 impl SampleRatios {
-    #[must_use] 
+    #[must_use]
     pub fn sample(self) -> usize {
         match self {
             SampleRatios::HV => 4,
             SampleRatios::V | SampleRatios::H => 2,
             SampleRatios::Generic(a, b) => a * b,
-            SampleRatios::None => 1
+            SampleRatios::None => 1,
         }
     }
 }

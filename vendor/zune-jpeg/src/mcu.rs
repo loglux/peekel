@@ -29,22 +29,22 @@ use crate::JpegDecoder;
 pub const DCT_BLOCK: usize = 64;
 
 struct McuWidthContext<'a, B: BitStream> {
-    mcu_width:      usize,
+    mcu_width: usize,
     // Current MCU row, used when indexing progressive scratch buffers and checkpoints.
-    mcu_row:        usize,
+    mcu_row: usize,
     // First MCU column to decode in this row; non-zero when resuming from a restart checkpoint.
-    start_col:      usize,
+    start_col: usize,
     // Number of output bytes already committed before this MCU row.
     pixels_written: usize,
     // Shared coefficient scratch block reused for each decoded data unit.
-    tmp:            &'a mut [i32; 64],
+    tmp: &'a mut [i32; 64],
     // Entropy decoder state for the current scan.
-    stream:         &'a mut B,
+    stream: &'a mut B,
     // Full-image coefficient buffers for multi-SOS baseline scans.
-    progressive:    &'a mut [Vec<i16>; MAX_COMPONENTS],
+    progressive: &'a mut [Vec<i16>; MAX_COMPONENTS],
     // True when decoding the final data-unit row of the current scan.
-    is_last_row:    bool,
-    scaled:        Option<&'a mut crate::scaled::ScaledOutput>
+    is_last_row: bool,
+    scaled: Option<&'a mut crate::scaled::ScaledOutput>,
 }
 
 impl<T: ZByteReaderTrait> JpegDecoder<T> {
@@ -61,7 +61,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             let _ = B::get_dc_ac_tables(
                 &mut self.entropy_tables,
                 component.dc_huff_table,
-                component.ac_huff_table
+                component.ac_huff_table,
             )?;
         }
         Ok(())
@@ -71,7 +71,8 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
     ///
     /// This is the main decoder loop for the library, the hot path.
     pub(crate) fn decode_mcu_ycbcr_baseline<B: BitStream>(
-        &mut self, output: &mut McuDecodeOutput<'_, '_>
+        &mut self,
+        output: &mut McuDecodeOutput<'_, '_>,
     ) -> Result<(), DecodeErrors> {
         // Move the persistent multi-SOS coefficient buffer out of `self` so
         // the inner decoder can borrow it mutably while still calling methods
@@ -80,11 +81,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         // allocation-free.
         let mut progressive_mcus = core::mem::take(&mut self.progressive_mcus_buffer);
         let mut upsampler_scratch = core::mem::take(&mut self.upsampler_scratch);
-        let result = self.decode_mcu_ycbcr_baseline_inner::<B>(
-            output,
-            &mut progressive_mcus,
-            &mut upsampler_scratch,
-        );
+        let result = self.decode_mcu_ycbcr_baseline_inner::<B>(output, &mut progressive_mcus, &mut upsampler_scratch);
         self.progressive_mcus_buffer = progressive_mcus;
         self.upsampler_scratch = upsampler_scratch;
         result
@@ -106,8 +103,10 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
     )]
     #[inline(never)]
     fn decode_mcu_ycbcr_baseline_inner<B: BitStream>(
-        &mut self, output: &mut McuDecodeOutput<'_, '_>,
-        progressive_mcus: &mut [Vec<i16>; MAX_COMPONENTS], upsampler_scratch_space: &mut Vec<i16>
+        &mut self,
+        output: &mut McuDecodeOutput<'_, '_>,
+        progressive_mcus: &mut [Vec<i16>; MAX_COMPONENTS],
+        upsampler_scratch_space: &mut Vec<i16>,
     ) -> Result<(), DecodeErrors> {
         setup_component_params(self)?;
 
@@ -132,8 +131,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         if self.is_interleaved
             && self.input_colorspace.num_components() > 1
             && self.options.jpeg_get_out_colorspace().num_components() == 1
-            && (self.info.sample_ratio == SampleRatios::V
-                || self.info.sample_ratio == SampleRatios::HV)
+            && (self.info.sample_ratio == SampleRatios::V || self.info.sample_ratio == SampleRatios::HV)
         {
             // For a specific set of images, e.g interleaved,
             // when converting from YcbCr to grayscale, we need to
@@ -185,12 +183,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             // components.
             //
             // Raw output needs every component regardless of output colorspace.
-            if raw_mode
-                || min(
-                    self.options.jpeg_get_out_colorspace().num_components() - 1,
-                    pos
-                ) == pos
-                || comp_len == 4
+            if raw_mode || min(self.options.jpeg_get_out_colorspace().num_components() - 1, pos) == pos || comp_len == 4
             // Special colorspace
             {
                 // allocate enough space to hold a whole MCU width
@@ -228,11 +221,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             }
         } else {
             for (component, mcu) in self.components.iter().zip(progressive_mcus.iter_mut()) {
-                let len = mcu_width
-                    * component.vertical_sample
-                    * component.horizontal_sample
-                    * mcu_height
-                    * 64;
+                let len = mcu_width * component.vertical_sample * component.horizontal_sample * mcu_height * 64;
                 if !resuming || mcu.len() != len {
                     mcu.clear();
                     mcu.resize(len, 0);
@@ -260,14 +249,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         }
 
         let is_hv = usize::from(self.is_interleaved && !raw_mode);
-        let upsampler_scratch_size = is_hv
-            * self
-                .components
-                .iter()
-                .map(|x| x.width_stride)
-                .max()
-                .unwrap_or(0)
-            * 8;
+        let upsampler_scratch_size = is_hv * self.components.iter().map(|x| x.width_stride).max().unwrap_or(0) * 8;
         upsampler_scratch_space.clear();
         upsampler_scratch_space.resize(upsampler_scratch_size, 0);
 
@@ -333,8 +315,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                         return Err(DecodeErrors::ExhaustedData);
                     }
                     if all_components_in_first_scan {
-                        if let Some(remaining) =
-                            output.pixels_mut().and_then(|pixels| pixels.get_mut(pixels_written..))
+                        if let Some(remaining) = output.pixels_mut().and_then(|pixels| pixels.get_mut(pixels_written..))
                         {
                             remaining.fill(128);
                         }
@@ -373,13 +354,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                             .map_or((0, 0), |component| (component.dc_pred, component.dc_diff))
                     });
                     let bs_state = stream.snapshot_state();
-                    self.checkpoint_scan_with_bitstream(
-                        i,
-                        start_col,
-                        pixels_written,
-                        dc_predictions,
-                        bs_state
-                    )?;
+                    self.checkpoint_scan_with_bitstream(i, start_col, pixels_written, dc_predictions, bs_state)?;
                 }
 
                 // decode a whole MCU width,
@@ -405,22 +380,22 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                     if all_components_in_first_scan {
                         self.decode_mcu_width::<false, B>(&mut mcu_width_context)
                     } else {
-                    /* NB: (cae). This code was added due to the issue at https://github.com/etemesi254/zune-image/issues/277
-                    *
-                    * There is a particular set of images that interleave the start of scan (SOS) with the MCU,
-                    * E.g if it's a three component image, we have SOS->MCU ->SOS->MCU ->SOS->MCU
-                    * which presents a problem on decoding, we need to buffer the whole image before continuing since
-                    * we won't have a row containing all the component data which will be needed e.g for color conversion.
-                    *
-                    * The mechanisms is that we decode the whole image upfront, which goes against the normal
-                    * routine of decoding MCU width , so this requires more memory upfront than initial routines
-                    * but it is a single image out of the many corpuses that exist, so its fine.
-                    * (image in test-images/jpeg/sos_news.jpeg)
+                        /* NB: (cae). This code was added due to the issue at https://github.com/etemesi254/zune-image/issues/277
+                        *
+                        * There is a particular set of images that interleave the start of scan (SOS) with the MCU,
+                        * E.g if it's a three component image, we have SOS->MCU ->SOS->MCU ->SOS->MCU
+                        * which presents a problem on decoding, we need to buffer the whole image before continuing since
+                        * we won't have a row containing all the component data which will be needed e.g for color conversion.
+                        *
+                        * The mechanisms is that we decode the whole image upfront, which goes against the normal
+                        * routine of decoding MCU width , so this requires more memory upfront than initial routines
+                        * but it is a single image out of the many corpuses that exist, so its fine.
+                        * (image in test-images/jpeg/sos_news.jpeg)
 
-                    * Code contributed by  Aurelia Molzer (https://github.com/197g)
+                        * Code contributed by  Aurelia Molzer (https://github.com/197g)
 
-                    *
-                    */
+                        *
+                        */
 
                         self.decode_mcu_width::<true, B>(&mut mcu_width_context)
                     }
@@ -441,8 +416,8 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                     // after it stay neutral, as a row that begins
                                     // past the end does.
                                     if !stream.consumed_past_end() {
-                                        let output_stride = width
-                                            * self.options.jpeg_get_out_colorspace().num_components();
+                                        let output_stride =
+                                            width * self.options.jpeg_get_out_colorspace().num_components();
                                         self.post_process(
                                             pixels,
                                             output_stride,
@@ -463,28 +438,23 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                     self.copy_raw_planes_for_mcu_stripe(i, raw_planes)?;
                                 }
                                 McuDecodeOutput::Scanlines(_) => return Err(e),
-                                McuDecodeOutput::Scaled(_) => {},
+                                McuDecodeOutput::Scaled(_) => {}
                             }
                         } else if let Some(pixels) = output.pixels_mut() {
                             pixels.fill(128);
                         }
                         return Ok(());
                     }
-                    Err(e) => return Err(e)
+                    Err(e) => return Err(e),
                 };
                 last_scan_rows_decoded = i + 1;
-                let effective_mcu_height =
-                    if let McuContinuation::DnlFound(height) = &terminate {
-                        self.validate_dnl_scan_rows(
-                            *height,
-                            last_scan_rows_decoded,
-                            all_components_in_first_scan,
-                        )?;
-                        self.resolve_dnl_height(*height)?;
-                        last_scan_rows_decoded
-                    } else {
-                        mcu_height
-                    };
+                let effective_mcu_height = if let McuContinuation::DnlFound(height) = &terminate {
+                    self.validate_dnl_scan_rows(*height, last_scan_rows_decoded, all_components_in_first_scan)?;
+                    self.resolve_dnl_height(*height)?;
+                    last_scan_rows_decoded
+                } else {
+                    mcu_height
+                };
 
                 // A row that began on bits the data held can finish on bits it did
                 // not: once the reader's lookahead crosses the end of the data, the
@@ -499,8 +469,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                         return Err(DecodeErrors::ExhaustedData);
                     }
                     if all_components_in_first_scan {
-                        if let Some(remaining) =
-                            output.pixels_mut().and_then(|pixels| pixels.get_mut(pixels_written..))
+                        if let Some(remaining) = output.pixels_mut().and_then(|pixels| pixels.get_mut(pixels_written..))
                         {
                             remaining.fill(128);
                         }
@@ -528,17 +497,15 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                             | McuContinuation::DnlFound(_)
                     )
                 {
-                    all_required_components_seen = self.mark_baseline_scan_components_complete(
-                        &scan_components[..scan_component_count],
-                    );
+                    all_required_components_seen =
+                        self.mark_baseline_scan_components_complete(&scan_components[..scan_component_count]);
                 }
 
                 // process that width up until it's impossible. This is faster than allocation the
                 // full components, which we skipped earlier.
                 if all_components_in_first_scan {
                     let pull_row_ready = output.requested_output_stripe().is_some();
-                    let final_pull_row = output.requested_raw_stripe().is_some()
-                        && i + 1 == scan_mcu_height;
+                    let final_pull_row = output.requested_raw_stripe().is_some() && i + 1 == scan_mcu_height;
                     if pull_row_ready && self.pending_dnl_height.is_none() {
                         if final_pull_row {
                             if let McuContinuation::InterScanMarker(marker) = &terminate {
@@ -558,15 +525,14 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                             0,
                             pixels_written,
                             dc_predictions,
-                            stream.snapshot_state()
+                            stream.snapshot_state(),
                         )?;
                     }
 
                     match output {
-                        McuDecodeOutput::Scaled(_) => {},
+                        McuDecodeOutput::Scaled(_) => {}
                         McuDecodeOutput::Pixels(pixels) => {
-                            let output_stride =
-                                width * self.options.jpeg_get_out_colorspace().num_components();
+                            let output_stride = width * self.options.jpeg_get_out_colorspace().num_components();
                             self.post_process(
                                 pixels,
                                 output_stride,
@@ -592,7 +558,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                         McuDecodeOutput::Scanlines(scanlines) => {
                             if scanlines.requested_stripe != i {
                                 return Err(DecodeErrors::FormatStatic(
-                                    "converted scanline output advanced out of sequence"
+                                    "converted scanline output advanced out of sequence",
                                 ));
                             }
                             let mut stripe_written = 0;
@@ -652,7 +618,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                 }
                                 return Ok(());
                             }
-                            Err(e) => return Err(e)
+                            Err(e) => return Err(e),
                         }
                         self.invalidate_scan_checkpoint();
                         stream.marker().take();
@@ -664,15 +630,11 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                     McuContinuation::InterScanMarker(marker) => {
                         // Handle inter-scan markers (DHT/DQT/etc) uniformly here.
                         // This keeps all marker handling in the outer loop.
-                        match self.advance_to_next_sos(
-                            marker,
-                            &mut stream,
-                            all_required_components_seen,
-                        )? {
+                        match self.advance_to_next_sos(marker, &mut stream, all_required_components_seen)? {
                             InterScanEnd::Sos => {
                                 if self.dnl_image {
                                     return Err(DecodeErrors::FormatStatic(
-                                        "JPEG with DNL cannot contain multiple scans"
+                                        "JPEG with DNL cannot contain multiple scans",
                                     ));
                                 }
                                 continue 'sos;
@@ -694,15 +656,12 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                 return Ok(());
                             }
                             // Hit EOI
-                            InterScanEnd::Eoi => break
+                            InterScanEnd::Eoi => break,
                         }
                     }
                     McuContinuation::Terminate(_) => {
                         warn!("Got terminate signal, will not process further");
-                        if let Some(v) = output
-                            .pixels_mut()
-                            .and_then(|p| p.get_mut(pixels_written..))
-                        {
+                        if let Some(v) = output.pixels_mut().and_then(|p| p.get_mut(pixels_written..)) {
                             v.fill(128);
                         }
                         return Ok(());
@@ -734,13 +693,9 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                         B::reset_arith_tables(&mut self.entropy_tables);
                         continue 'sos;
                     }
-                    Ok(marker) => match self.advance_to_next_sos(
-                        marker,
-                        &mut stream,
-                        all_required_components_seen
-                    )? {
+                    Ok(marker) => match self.advance_to_next_sos(marker, &mut stream, all_required_components_seen)? {
                         InterScanEnd::Sos => continue 'sos,
-                        InterScanEnd::Eoi | InterScanEnd::SosAfterCompleteScan => break
+                        InterScanEnd::Eoi | InterScanEnd::SosAfterCompleteScan => break,
                     },
                     Err(e) if e.is_recoverable_eof() => {
                         if self.scan_eof_is_error() {
@@ -781,21 +736,14 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 Ok(Marker::DNL) => {
                     let length = self.stream.get_u16_be_err()?;
                     if length != 4 {
-                        return Err(DecodeErrors::FormatStatic(
-                            "Malformed DNL segment: length must be 4",
-                        ));
+                        return Err(DecodeErrors::FormatStatic("Malformed DNL segment: length must be 4"));
                     }
                     let height = self.stream.get_u16_be_err()?;
                     self.validate_dnl_height(height)?;
-                    self.validate_dnl_scan_rows(
-                        height,
-                        last_scan_rows_decoded,
-                        all_components_in_first_scan,
-                    )?;
+                    self.validate_dnl_scan_rows(height, last_scan_rows_decoded, all_components_in_first_scan)?;
                     self.resolve_dnl_height(height)?;
-                    all_required_components_seen = self.mark_baseline_scan_components_complete(
-                        &scan_components[..scan_component_count],
-                    );
+                    all_required_components_seen =
+                        self.mark_baseline_scan_components_complete(&scan_components[..scan_component_count]);
                     trace!("DNL marker: actual image height = {height}");
                 }
                 Ok(other) => {
@@ -805,7 +753,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 }
                 Err(_e) => {
                     return Err(DecodeErrors::FormatStatic(
-                        "DNL marker expected (SOF height was 0) but not found in scan data"
+                        "DNL marker expected (SOF height was 0) but not found in scan data",
                     ));
                 }
             }
@@ -839,26 +787,20 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                     | Marker::COM
                     | Marker::APP(_)
                     | Marker::DNL),
-                ) => {
-                    match self.advance_to_next_sos(
-                        marker,
-                        &mut stream,
-                        all_required_components_seen,
-                    )? {
-                        InterScanEnd::Sos => {
-                            if self.dnl_image {
-                                return Err(DecodeErrors::FormatStatic(
-                                    "JPEG with DNL cannot contain multiple scans"
-                                ));
-                            }
-                            warn!("More than one SOS despite already having all components");
+                ) => match self.advance_to_next_sos(marker, &mut stream, all_required_components_seen)? {
+                    InterScanEnd::Sos => {
+                        if self.dnl_image {
+                            return Err(DecodeErrors::FormatStatic(
+                                "JPEG with DNL cannot contain multiple scans",
+                            ));
                         }
-                        InterScanEnd::SosAfterCompleteScan => {
-                            warn!("More than one SOS despite already having all components");
-                        }
-                        InterScanEnd::Eoi => {}
+                        warn!("More than one SOS despite already having all components");
                     }
-                }
+                    InterScanEnd::SosAfterCompleteScan => {
+                        warn!("More than one SOS despite already having all components");
+                    }
+                    InterScanEnd::Eoi => {}
+                },
                 Ok(Marker::SOS) if self.dnl_image => {
                     return Err(DecodeErrors::FormatStatic(
                         "JPEG with DNL cannot contain multiple scans",
@@ -920,22 +862,17 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
     #[allow(clippy::too_many_lines)]
     #[allow(clippy::cast_sign_loss)]
     pub(crate) fn finish_baseline_decoding(
-        &mut self, block: &[Vec<i16>; MAX_COMPONENTS], _mcu_width: usize,
-        output: &mut McuDecodeOutput<'_, '_>
+        &mut self,
+        block: &[Vec<i16>; MAX_COMPONENTS],
+        _mcu_width: usize,
+        output: &mut McuDecodeOutput<'_, '_>,
     ) -> Result<(), DecodeErrors> {
         let mcu_height = self.mcu_y;
 
         // Size of our output image(width*height)
         let raw_mode = output.is_raw();
         let is_hv = usize::from(self.is_interleaved && !raw_mode);
-        let upsampler_scratch_size = is_hv
-            * self
-                .components
-                .iter()
-                .map(|x| x.width_stride)
-                .max()
-                .unwrap_or(0)
-            * 8;
+        let upsampler_scratch_size = is_hv * self.components.iter().map(|x| x.width_stride).max().unwrap_or(0) * 8;
         let width = usize::from(self.info.width);
         let padded_width = calculate_padded_width(width, self.info.sample_ratio);
 
@@ -946,10 +883,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             //
             // Raw output needs every component regardless of output colorspace.
             comp.needed = raw_mode
-                || min(
-                    self.options.jpeg_get_out_colorspace().num_components() - 1,
-                    pos
-                ) == pos
+                || min(self.options.jpeg_get_out_colorspace().num_components() - 1, pos) == pos
                 || self.input_colorspace == ColorSpace::YCCK
                 || self.input_colorspace == ColorSpace::CMYK;
         }
@@ -992,7 +926,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
 
             // process that whole stripe of MCUs
             match output {
-                McuDecodeOutput::Scaled(_) => {},
+                McuDecodeOutput::Scaled(_) => {}
                 McuDecodeOutput::Pixels(pixels) => self.post_process(
                     pixels,
                     width * self.options.jpeg_get_out_colorspace().num_components(),
@@ -1001,7 +935,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                     width,
                     padded_width,
                     &mut pixels_written,
-                    &mut upsampler_scratch_space
+                    &mut upsampler_scratch_space,
                 )?,
                 McuDecodeOutput::RawPlanes(raw_planes) => {
                     self.copy_raw_planes_for_mcu_stripe(i, raw_planes)?;
@@ -1016,7 +950,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                         width,
                         padded_width,
                         &mut stripe_written,
-                        &mut upsampler_scratch_space
+                        &mut upsampler_scratch_space,
                     )?;
                     scanlines.rows_written = stripe_written / scanlines.stride;
                 }
@@ -1029,7 +963,8 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
     }
 
     pub(crate) fn render_buffered_baseline_stripe(
-        &mut self, output: &mut McuDecodeOutput<'_, '_>
+        &mut self,
+        output: &mut McuDecodeOutput<'_, '_>,
     ) -> Result<(), DecodeErrors> {
         let block = core::mem::take(&mut self.progressive_mcus_buffer);
         let result = self.finish_baseline_decoding(&block, 0, output);
@@ -1038,7 +973,8 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
     }
 
     fn decode_mcu_width<const PROGRESSIVE: bool, B: BitStream>(
-        &mut self, context: &mut McuWidthContext<'_, B>
+        &mut self,
+        context: &mut McuWidthContext<'_, B>,
     ) -> Result<McuContinuation, DecodeErrors> {
         let is_one_by_one = !self.scan_subsampled;
 
@@ -1065,7 +1001,8 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
     // the scan. The difference was ~1% or a bit more.
     #[allow(clippy::too_many_lines)]
     fn inner_decode_mcu_width<const PROGRESSIVE: bool, const SAMPLED: bool, B: BitStream>(
-        &mut self, context: &mut McuWidthContext<'_, B>
+        &mut self,
+        context: &mut McuWidthContext<'_, B>,
     ) -> Result<McuContinuation, DecodeErrors> {
         // Destructure the context into local bindings up front. Reading the
         // hot loop through `context.<field>` keeps the optimizer from
@@ -1126,7 +1063,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 let (dc_table, ac_table) = B::get_dc_ac_tables(
                     &mut self.entropy_tables,
                     component.dc_huff_table % MAX_COMPONENTS,
-                    component.ac_huff_table % MAX_COMPONENTS
+                    component.ac_huff_table % MAX_COMPONENTS,
                 )?;
 
                 let qt_table = &component.quantization_table;
@@ -1155,12 +1092,18 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 //
                 // For PROGRESSIVE (non-interleaved), we iterate data units directly so
                 // h_samp/v_samp loops run exactly once.
-                let v_step =
-                    if SAMPLED && !PROGRESSIVE { 0..component.vertical_sample } else { 0..1 };
+                let v_step = if SAMPLED && !PROGRESSIVE {
+                    0..component.vertical_sample
+                } else {
+                    0..1
+                };
 
                 for v_samp in v_step {
-                    let h_step =
-                        if SAMPLED && !PROGRESSIVE { 0..component.horizontal_sample } else { 0..1 };
+                    let h_step = if SAMPLED && !PROGRESSIVE {
+                        0..component.horizontal_sample
+                    } else {
+                        0..1
+                    };
 
                     for h_samp in h_step {
                         let result = if component_samples_needed {
@@ -1183,16 +1126,11 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                 qt_table,
                                 tmp,
                                 &mut component.dc_pred,
-                                &mut component.dc_diff
+                                &mut component.dc_diff,
                             )
                         } else {
                             // We do not touch tmp so there is no need to reset it.
-                            stream.discard_mcu_block(
-                                &mut self.stream,
-                                dc_table,
-                                ac_table,
-                                &mut component.dc_diff
-                            )
+                            stream.discard_mcu_block(&mut self.stream, dc_table, ac_table, &mut component.dc_diff)
                         };
 
                         // If an error occurs we can either propagate it
@@ -1217,9 +1155,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                 Err(err)
                             } else {
                                 error!("{}", err);
-                                Ok(McuContinuation::Terminate(
-                                    TerminationReason::CorruptEntropy,
-                                ))
+                                Ok(McuContinuation::Terminate(TerminationReason::CorruptEntropy))
                             };
                         };
 
@@ -1329,17 +1265,16 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         self.check_stream_marker_after_mcu_width(stream, is_last_row, mcu_row)
     }
 
-    fn dnl_scan_rows(
-        &self, height: u16, all_components_in_scan: bool,
-    ) -> Result<usize, DecodeErrors> {
+    fn dnl_scan_rows(&self, height: u16, all_components_in_scan: bool) -> Result<usize, DecodeErrors> {
         let height = usize::from(height);
         let rows = if all_components_in_scan {
             height.div_ceil(self.mcu_height)
         } else {
             let component_index = self.z_order.first().copied().unwrap_or(0);
-            let component = self.components.get(component_index).ok_or(
-                DecodeErrors::FormatStatic("DNL scan references an unknown component"),
-            )?;
+            let component = self
+                .components
+                .get(component_index)
+                .ok_or(DecodeErrors::FormatStatic("DNL scan references an unknown component"))?;
             height
                 .checked_mul(component.vertical_sample)
                 .ok_or(DecodeErrors::FormatStatic("DNL scan height overflow"))?
@@ -1349,7 +1284,10 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
     }
 
     fn validate_dnl_scan_rows(
-        &self, height: u16, decoded_rows: usize, all_components_in_scan: bool,
+        &self,
+        height: u16,
+        decoded_rows: usize,
+        all_components_in_scan: bool,
     ) -> Result<(), DecodeErrors> {
         let expected_rows = self.dnl_scan_rows(height, all_components_in_scan)?;
         if decoded_rows != expected_rows {
@@ -1360,9 +1298,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         Ok(())
     }
 
-    fn handle_pending_dnl(
-        &mut self, mcu_row: usize,
-    ) -> Result<McuContinuation, DecodeErrors> {
+    fn handle_pending_dnl(&mut self, mcu_row: usize) -> Result<McuContinuation, DecodeErrors> {
         let height = self
             .pending_dnl_height
             .ok_or(DecodeErrors::FormatStatic("Missing pending DNL height"))?;
@@ -1382,7 +1318,10 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
     }
 
     fn check_stream_marker_after_mcu_width<B: BitStream>(
-        &mut self, stream: &mut B, is_last_row: bool, mcu_row: usize
+        &mut self,
+        stream: &mut B,
+        is_last_row: bool,
+        mcu_row: usize,
     ) -> Result<McuContinuation, DecodeErrors> {
         // After all interleaved components, that's an MCU
         // handle stream markers
@@ -1404,9 +1343,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 stream.marker().take();
                 let length = self.stream.get_u16_be_err()?;
                 if length != 4 {
-                    return Err(DecodeErrors::FormatStatic(
-                        "Malformed DNL segment: length must be 4",
-                    ));
+                    return Err(DecodeErrors::FormatStatic("Malformed DNL segment: length must be 4"));
                 }
                 let height = self.stream.get_u16_be_err()?;
                 if self.expects_dnl {
@@ -1420,13 +1357,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             }
             let ends_scan = matches!(
                 m,
-                Marker::SOS
-                    | Marker::DAC
-                    | Marker::DHT
-                    | Marker::DQT
-                    | Marker::DRI
-                    | Marker::COM
-                    | Marker::APP(_)
+                Marker::SOS | Marker::DAC | Marker::DHT | Marker::DQT | Marker::DRI | Marker::COM | Marker::APP(_)
             );
             if ends_scan && !is_last_row && bits_left > 0 {
                 return Ok(McuContinuation::Ok);
@@ -1452,10 +1383,8 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 // Left latched and unparsed: the caller decides whether another
                 // scan is valid before parsing its header.
                 return Ok(McuContinuation::AnotherSos);
-            } else if matches!(
-                m,
-                Marker::DAC | Marker::DHT | Marker::DQT | Marker::DRI | Marker::COM
-            ) || matches!(m, Marker::APP(_))
+            } else if matches!(m, Marker::DAC | Marker::DHT | Marker::DQT | Marker::DRI | Marker::COM)
+                || matches!(m, Marker::APP(_))
             {
                 // For non-interleaved images, setup markers can appear between scans.
                 // Signal the caller to handle this marker and find the next SOS.
@@ -1467,9 +1396,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 // DNL on a non-DNL image remains invalid; the expected-DNL
                 // path was consumed above before other marker dispatch.
                 if self.options.strict_mode() {
-                    return Err(DecodeErrors::Format(format!(
-                        "Marker {:?} found where not expected", m
-                    )));
+                    return Err(DecodeErrors::Format(format!("Marker {:?} found where not expected", m)));
                 }
                 error!("Unexpected DNL marker in Huffman stream, possibly corrupt jpeg");
                 stream.marker().take();
@@ -1478,14 +1405,10 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 self.stream.skip(skip)?;
                 stream.reset();
                 B::reset_arith_tables(&mut self.entropy_tables);
-                return Ok(McuContinuation::Terminate(
-                    TerminationReason::UnexpectedDnl,
-                ));
+                return Ok(McuContinuation::Terminate(TerminationReason::UnexpectedDnl));
             } else {
                 if self.options.strict_mode() {
-                    return Err(DecodeErrors::Format(format!(
-                        "Marker {m:?} found where not expected"
-                    )));
+                    return Err(DecodeErrors::Format(format!("Marker {m:?} found where not expected")));
                 }
                 error!("Marker `{m:?}` Found within Huffman Stream, possibly corrupt jpeg");
 
@@ -1494,9 +1417,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 stream.marker().take();
                 stream.reset();
                 B::reset_arith_tables(&mut self.entropy_tables);
-                return Ok(McuContinuation::Terminate(
-                    TerminationReason::UnexpectedMarker,
-                ));
+                return Ok(McuContinuation::Terminate(TerminationReason::UnexpectedMarker));
             }
         }
 
@@ -1524,7 +1445,10 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
     /// * `Err(_)` - Error (too many markers, unexpected marker in strict mode, an SOS
     ///   after a complete scan in strict mode, etc.)
     fn advance_to_next_sos<B: BitStream>(
-        &mut self, first_marker: Marker, stream: &mut B, final_scan: bool,
+        &mut self,
+        first_marker: Marker,
+        stream: &mut B,
+        final_scan: bool,
     ) -> Result<InterScanEnd, DecodeErrors> {
         // Limit iterations to prevent DoS from malicious files.
         const MAX_INTER_SCAN_MARKERS: usize = 64;
@@ -1532,7 +1456,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         let inter_scan_snapshot = if self.scan_checkpoint().is_some() {
             Some((
                 HeaderAppendStateSnapshot::capture(self),
-                self.capture_scan_header_state()
+                self.capture_scan_header_state(),
             ))
         } else {
             None
@@ -1584,12 +1508,12 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 Marker::SOS if final_scan => {
                     if markers_seen > MAX_INTER_SCAN_MARKERS {
                         return Err(DecodeErrors::FormatStatic(
-                            "Too many markers between scans (exceeded limit of 64)"
+                            "Too many markers between scans (exceeded limit of 64)",
                         ));
                     }
                     if self.dnl_image {
                         return Err(DecodeErrors::FormatStatic(
-                            "JPEG with DNL cannot contain multiple scans"
+                            "JPEG with DNL cannot contain multiple scans",
                         ));
                     }
                     if self.options.strict_mode() {
@@ -1618,12 +1542,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                     trace!("Found EOI marker");
                     return Ok(InterScanEnd::Eoi);
                 }
-                Marker::DAC
-                | Marker::DHT
-                | Marker::DQT
-                | Marker::DRI
-                | Marker::COM
-                | Marker::DNL => {
+                Marker::DAC | Marker::DHT | Marker::DQT | Marker::DRI | Marker::COM | Marker::DNL => {
                     trace!("Parsing inter-scan marker {marker:?}");
                     restore_inter_scan_on_suspend!(self.parse_marker_inner(marker));
                 }
@@ -1653,15 +1572,13 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                     }
                     // Non-strict: skip unknown marker
                     warn!("Skipping unexpected marker {other:?} between scans");
-                    let length = restore_inter_scan_on_suspend!(
-                        self.stream.get_u16_be_err().map_err(DecodeErrors::IoErrors)
-                    );
+                    let length =
+                        restore_inter_scan_on_suspend!(self.stream.get_u16_be_err().map_err(DecodeErrors::IoErrors));
                     if length >= 2 {
-                        restore_inter_scan_on_suspend!(
-                            self.stream
-                                .skip((length - 2) as usize)
-                                .map_err(DecodeErrors::IoErrors)
-                        );
+                        restore_inter_scan_on_suspend!(self
+                            .stream
+                            .skip((length - 2) as usize)
+                            .map_err(DecodeErrors::IoErrors));
                     }
                 }
             }
@@ -1715,9 +1632,15 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
     }
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
     pub(crate) fn post_process(
-        &mut self, pixels: &mut [u8], output_stride: usize, i: usize, mcu_height: usize,
-        width: usize, padded_width: usize, pixels_written: &mut usize,
-        upsampler_scratch_space: &mut [i16]
+        &mut self,
+        pixels: &mut [u8],
+        output_stride: usize,
+        i: usize,
+        mcu_height: usize,
+        width: usize,
+        padded_width: usize,
+        pixels_written: &mut usize,
+        upsampler_scratch_space: &mut [i16],
     ) -> Result<(), DecodeErrors> {
         let out_colorspace_components = self.options.jpeg_get_out_colorspace().num_components();
         let row_bytes = width
@@ -1725,7 +1648,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             .ok_or(DecodeErrors::FormatStatic("output row size overflow"))?;
         if output_stride < row_bytes {
             return Err(DecodeErrors::FormatStatic(
-                "output stride is smaller than the converted row width"
+                "output stride is smaller than the converted row width",
             ));
         }
 
@@ -1738,15 +1661,11 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 continue;
             }
             let visible_width = (width * component.horizontal_sample).div_ceil(self.h_max);
-            let visible_height =
-                (usize::from(self.info.height) * component.vertical_sample).div_ceil(self.v_max);
+            let visible_height = (usize::from(self.info.height) * component.vertical_sample).div_ceil(self.v_max);
             let stride = component.width_stride;
-            if visible_width == 0
-                || visible_width > stride
-                || component.raw_coeff.len() % stride != 0
-            {
+            if visible_width == 0 || visible_width > stride || component.raw_coeff.len() % stride != 0 {
                 return Err(DecodeErrors::FormatStatic(
-                    "Invalid component reconstruction dimensions"
+                    "Invalid component reconstruction dimensions",
                 ));
             }
             let rows = component.raw_coeff.len() / stride;
@@ -1759,11 +1678,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             if valid_rows == 0 {
                 continue;
             }
-            for row in component
-                .raw_coeff
-                .chunks_exact_mut(stride)
-                .take(valid_rows)
-            {
+            for row in component.raw_coeff.chunks_exact_mut(stride).take(valid_rows) {
                 let edge = row[visible_width - 1];
                 row[visible_width..].fill(edge);
             }
@@ -1788,49 +1703,38 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         if out_colorspace_components < comp_len && self.options.jpeg_get_out_colorspace() == Luma {
             comp_len = out_colorspace_components;
         }
-        let mut color_conv_function =
-            |num_iters: usize, samples: [&[i16]; 4]| -> Result<(), DecodeErrors> {
-                for (pos, output) in pixels[px..]
-                    .chunks_exact_mut(output_stride)
-                    .take(num_iters)
-                    .enumerate()
-                {
-                    let mut raw_samples: [&[i16]; 4] = [&[], &[], &[], &[]];
+        let mut color_conv_function = |num_iters: usize, samples: [&[i16]; 4]| -> Result<(), DecodeErrors> {
+            for (pos, output) in pixels[px..].chunks_exact_mut(output_stride).take(num_iters).enumerate() {
+                let mut raw_samples: [&[i16]; 4] = [&[], &[], &[], &[]];
 
-                    // iterate over each line, since color-convert needs only
-                    // one line
-                    for (j, samp) in raw_samples.iter_mut().enumerate().take(comp_len) {
-                        let temp = &samples[j].get(pos * padded_width..(pos + 1) * padded_width);
-                        if temp.is_none() {
-                            return Err(DecodeErrors::FormatStatic("Missing samples"));
-                        }
-                        *samp = temp.unwrap();
+                // iterate over each line, since color-convert needs only
+                // one line
+                for (j, samp) in raw_samples.iter_mut().enumerate().take(comp_len) {
+                    let temp = &samples[j].get(pos * padded_width..(pos + 1) * padded_width);
+                    if temp.is_none() {
+                        return Err(DecodeErrors::FormatStatic("Missing samples"));
                     }
-                    color_convert(
-                        &raw_samples,
-                        self.color_convert_16,
-                        self.input_colorspace,
-                        self.options.jpeg_get_out_colorspace(),
-                        &mut output[..row_bytes],
-                        width,
-                        padded_width
-                    )?;
-                    px += output_stride;
+                    *samp = temp.unwrap();
                 }
-                Ok(())
-            };
+                color_convert(
+                    &raw_samples,
+                    self.color_convert_16,
+                    self.input_colorspace,
+                    self.options.jpeg_get_out_colorspace(),
+                    &mut output[..row_bytes],
+                    width,
+                    padded_width,
+                )?;
+                px += output_stride;
+            }
+            Ok(())
+        };
 
         let comps = &mut self.components[..];
 
         if self.is_interleaved && self.options.jpeg_get_out_colorspace() != ColorSpace::Luma {
             for comp in comps.iter_mut() {
-                upsample(
-                    comp,
-                    mcu_height,
-                    i,
-                    upsampler_scratch_space,
-                    is_vertically_sampled
-                )?;
+                upsample(comp, mcu_height, i, upsampler_scratch_space, is_vertically_sampled)?;
             }
 
             if is_vertically_sampled {
@@ -1868,24 +1772,17 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 for component in comps.iter_mut() {
                     // Components the output colorspace does not use are not decoded, so
                     // they have no rows to carry over.
-                    if !matches!(
-                        component.sample_ratio,
-                        SampleRatios::H | SampleRatios::Generic(_, _)
-                    ) && component.needed
+                    if !matches!(component.sample_ratio, SampleRatios::H | SampleRatios::Generic(_, _))
+                        && component.needed
                     {
                         // H and Generic sampling preserve their already-upsampled rows in worker.
 
                         // copy last row to be used for the  next color conversion
-                        let size = component.vertical_sample
-                            * component.width_stride
-                            * component.sample_ratio.sample();
+                        let size = component.vertical_sample * component.width_stride * component.sample_ratio.sample();
 
-                        let last_bytes =
-                            component.raw_coeff.rchunks_exact_mut(size).next().unwrap();
+                        let last_bytes = component.raw_coeff.rchunks_exact_mut(size).next().unwrap();
 
-                        component
-                            .first_row_upsample_dest
-                            .copy_from_slice(last_bytes);
+                        component.first_row_upsample_dest.copy_from_slice(last_bytes);
                     }
                 }
             }
@@ -1944,7 +1841,7 @@ enum InterScanEnd {
     Eoi,
     /// An SOS follows a scan that already had every component. It was not
     /// parsed (lenient mode only; strict mode returns an error).
-    SosAfterCompleteScan
+    SosAfterCompleteScan,
 }
 
 enum McuContinuation {
@@ -1958,7 +1855,7 @@ enum McuContinuation {
     Terminate(TerminationReason),
     /// The DNL marker was found and parsed. The scan is complete and
     /// `info.height` has been updated to the actual number of lines.
-    DnlFound(u16)
+    DnlFound(u16),
 }
 
 enum TerminationReason {

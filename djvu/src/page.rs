@@ -1460,7 +1460,11 @@ fn fill_from(rgb: &mut [u8], width: usize, height: usize, small: &Pixmap) {
     };
     let up = Upscale::new(small, k, width, height);
     let threads = if width * height >= 1 << 20 {
-        std::thread::available_parallelism().map_or(1, |n| n.get()).min(8)
+        // as many as can run now, the bands handed to the next thread free (the core's `guard::threads`)
+        std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(height)
+            .max(1)
     } else {
         1
     };

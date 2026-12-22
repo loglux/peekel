@@ -75,6 +75,8 @@ struct Zone {
     ymax: i32,
     start: i64,
     length: i64,
+    /// The paragraph zone it is in (or is): the number of that zone among the zones read, `None` outside any.
+    paragraph: Option<usize>,
 }
 
 struct Reader<'a> {
@@ -112,6 +114,19 @@ impl Reader<'_> {
 /// # Errors
 /// The errors of [`parse`]; [`Error::BadText`] for zones that end too soon, a version other than 1, a type out of order, or too many.
 pub fn words(id: [u8; 4], data: &[u8], height: i32) -> Result<Option<Vec<Word>>, Error> {
+    Ok(words_in_paragraphs(id, data, height)?.map(|words| words.into_iter().map(|(word, _)| word).collect()))
+}
+
+/// A word and the paragraph zone it is in ([`words_in_paragraphs`]).
+pub type ZonedWord = (Word, Option<usize>);
+
+/// As [`words`], each word with the paragraph zone it is in (a number that tells the paragraphs of the page apart, the same for the
+/// words of one paragraph; not a count from 0), `None` for a word in no paragraph zone (most pages have none: the writers seldom
+/// make them).
+///
+/// # Errors
+/// The errors of [`words`].
+pub fn words_in_paragraphs(id: [u8; 4], data: &[u8], height: i32) -> Result<Option<Vec<ZonedWord>>, Error> {
     let raw = decoded(id, data)?;
     let (text, rest) = split(&raw)?;
     let Some((&version, zones)) = rest.split_first() else {
@@ -124,22 +139,25 @@ pub fn words(id: [u8; 4], data: &[u8], height: i32) -> Result<Option<Vec<Word>>,
     let mut found: Vec<Zone> = Vec::new();
     let mut count = 0;
     zone(&mut reader, None, None, &mut found, &mut count)?;
-    let make = |kind: u8| -> Vec<Word> {
+    let make = |kind: u8| -> Vec<ZonedWord> {
         found
             .iter()
             .filter(|z| z.kind == kind && z.xmax > z.xmin && z.ymax > z.ymin)
             .filter_map(|z| {
                 let from = usize::try_from(z.start).ok()?;
                 let to = from.checked_add(usize::try_from(z.length).ok()?)?;
-                Some(Word {
-                    text: String::from_utf8_lossy(text.get(from..to)?).into_owned(),
-                    rect: Rect {
-                        left: z.xmin,
-                        top: height - z.ymax,
-                        right: z.xmax,
-                        bottom: height - z.ymin,
+                Some((
+                    Word {
+                        text: String::from_utf8_lossy(text.get(from..to)?).into_owned(),
+                        rect: Rect {
+                            left: z.xmin,
+                            top: height - z.ymax,
+                            right: z.xmax,
+                            bottom: height - z.ymin,
+                        },
                     },
-                })
+                    z.paragraph,
+                ))
             })
             .collect()
     };
@@ -174,6 +192,11 @@ fn zone(
         return Err(Error::BadText("more zones than the data can hold"));
     }
     let length = i64::try_from(length).unwrap_or(i64::MAX);
+    let paragraph = if kind == PARAGRAPH {
+        Some(*count)
+    } else {
+        parent.and_then(|p| p.paragraph)
+    };
     let (x, y, start) = match (previous, parent) {
         (Some(p), _) => {
             let (x, y) = if matches!(kind, 1 | PARAGRAPH | LINE) {
@@ -194,6 +217,7 @@ fn zone(
         ymax: y + height,
         start,
         length,
+        paragraph,
     };
     let mut before: Option<Zone> = None;
     for _ in 0..children {
@@ -414,6 +438,32 @@ mod tests {
             words(*b"TXTa", &text_chunk(b"ab", &zones), 500).is_err(),
             "a line inside a word"
         );
+    }
+
+    #[test]
+    fn the_words_of_a_paragraph_zone_are_told_apart_from_the_next() {
+        // "ab cd ef": a paragraph with a line of two words, then one with a line of one word
+        let mut zones = vec![1];
+        zones.extend(record(1, 0, 0, 1000, 500, 0, 8, 2));
+        zones.extend(record(4, 100, 50, 300, 50, 0, 5, 1));
+        zones.extend(record(5, 0, 0, 150, 50, 0, 5, 2));
+        zones.extend(record(6, 0, 10, 60, 30, 0, 2, 0));
+        zones.extend(record(6, 20, 5, 70, 30, 1, 2, 0));
+        zones.extend(record(4, 0, 20, 300, 50, 1, 2, 1));
+        zones.extend(record(5, 0, 0, 150, 50, 0, 2, 1));
+        zones.extend(record(6, 0, 10, 60, 30, 0, 2, 0));
+        let found = words_in_paragraphs(*b"TXTa", &text_chunk(b"ab cd ef", &zones), 500)
+            .unwrap()
+            .unwrap();
+        let texts: Vec<&str> = found.iter().map(|(w, _)| w.text.as_str()).collect();
+        assert_eq!(texts, ["ab", "cd", "ef"]);
+        let paragraphs: Vec<Option<usize>> = found.iter().map(|(_, p)| *p).collect();
+        assert!(paragraphs.iter().all(Option::is_some), "{paragraphs:?}");
+        assert_eq!(paragraphs[0], paragraphs[1]);
+        assert_ne!(paragraphs[1], paragraphs[2]);
+        // the words of a page with no paragraph zones are in none
+        let plain = words_in_paragraphs(*b"TXTa", &two_words(), 500).unwrap().unwrap();
+        assert!(plain.iter().all(|(_, p)| p.is_none()));
     }
 
     #[test]

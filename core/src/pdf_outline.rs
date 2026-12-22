@@ -63,14 +63,7 @@ fn read_contents(data: impl Into<hayro::hayro_syntax::PdfData>) -> Result<Option
     let Some(outlines) = root.get::<Dict<'_>>(b"Outlines".as_slice()) else {
         return Ok(None);
     };
-    // the page objects of the document, to turn the reference in a destination into a page number
-    let pages: HashMap<ObjectIdentifier, usize> = pdf
-        .pages()
-        .iter()
-        .enumerate()
-        .filter_map(|(number, page)| page.raw().obj_id().map(|id| (id, number)))
-        .collect();
-    let resolver = Resolver { root, pages };
+    let resolver = Resolver::new(&pdf, root);
 
     let mut items: Vec<ContentsItem> = Vec::new();
     let mut seen: HashSet<ObjectIdentifier> = HashSet::new();
@@ -108,12 +101,24 @@ fn read_contents(data: impl Into<hayro::hayro_syntax::PdfData>) -> Result<Option
 }
 
 /// What turns a destination into a page number of the document.
-struct Resolver<'a> {
+pub(crate) struct Resolver<'a> {
     root: Dict<'a>,
     pages: HashMap<ObjectIdentifier, usize>,
 }
 
 impl<'a> Resolver<'a> {
+    /// The resolver of the document `pdf`, whose catalogue is `root`: its page objects, to turn the reference in a destination into a
+    /// page number.
+    pub(crate) fn new(pdf: &'a Pdf, root: Dict<'a>) -> Self {
+        let pages = pdf
+            .pages()
+            .iter()
+            .enumerate()
+            .filter_map(|(number, page)| page.raw().obj_id().map(|id| (id, number)))
+            .collect();
+        Self { root, pages }
+    }
+
     /// The page (from 0) that an outline item leads to: by its `/Dest`, or by the `/D` of its `GoTo` action.
     fn page_of_item(&self, item: &Dict<'a>) -> Option<usize> {
         let dest = item.get::<Object<'a>>(b"Dest".as_slice()).or_else(|| {
@@ -126,7 +131,7 @@ impl<'a> Resolver<'a> {
     }
 
     /// The page of a destination: an array, or a name or a string that stands for one (or for a dictionary that has one under `/D`).
-    fn page_of(&self, dest: Object<'a>) -> Option<usize> {
+    pub(crate) fn page_of(&self, dest: Object<'a>) -> Option<usize> {
         let array = match dest {
             Object::Array(array) => array,
             Object::Dict(dict) => dict.get::<Array<'a>>(b"D".as_slice())?,

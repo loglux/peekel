@@ -38,6 +38,10 @@ pub(crate) struct Type0Font {
     font_flags: Option<FontFlags>,
     fallback: bool,
     to_unicode_is_cid_indexed: bool,
+    // PEEKEL: the `ToUnicode` is an identity map (the predefined `Identity-H`, or a copy of it under any name: `is_identity_map`), so
+    // says nothing of the letters (its code is no Unicode): not used to pick glyphs of a font that is not in the file (pdf.js's
+    // issue5801.pdf; LaurenzV/hayro#2145).
+    to_unicode_is_identity: bool,
 }
 
 impl Type0Font {
@@ -135,6 +139,9 @@ impl Type0Font {
             }
         }
 
+        let to_unicode_is_identity = !to_unicode_is_cid_indexed
+            && to_unicode.as_ref().is_some_and(is_identity_map);
+
         let postscript_name = dict
             .get::<Name<'_>>(BASE_FONT)
             .map(|n| strip_subset_prefix(n.as_str()).to_string());
@@ -158,6 +165,7 @@ impl Type0Font {
             font_flags,
             fallback,
             to_unicode_is_cid_indexed,
+            to_unicode_is_identity,
         })
     }
 
@@ -173,6 +181,7 @@ impl Type0Font {
         };
 
         if self.fallback
+            && !self.to_unicode_is_identity
             && let Some(glyph) = self.map_via_unicode(to_unicode_key)
         {
             // PEEKEL: Unicode gives the horizontal form; where the vertical CMap asks for a vertical form (another CID than
@@ -574,6 +583,18 @@ fn read_encoding(object: &Object<'_>, cmap_resolver: &CMapResolverFn, depth: u32
         }
         _ => None,
     }
+}
+
+/// PEEKEL: whether `cmap` is an identity map by what it holds, whatever it is called: its only mapping one `cidrange <0000> <FFFF> 0`
+/// (what the predefined `Identity-H` is, and what a file's copy of it is), no base map, no `bfchar` or `bfrange` at all. pdf.js asks
+/// the name as well (`CMap.isIdentityCMap`); a copy under another name says as little about letters.
+fn is_identity_map(cmap: &CMap) -> bool {
+    let mut ranges = (1..=4u8).flat_map(|len| cmap.cid_ranges(len).iter().map(move |r| (len, r)));
+    let only = matches!(
+        (ranges.next(), ranges.next()),
+        (Some((2, r)), None) if r.start() == 0 && r.end() == 0xFFFF && r.cid_start() == 0
+    );
+    only && cmap.base().is_none() && (0..=0xFFFF).all(|code| cmap.lookup_bf_string(code).is_none())
 }
 
 fn is_variation_selector(c: char) -> bool {

@@ -88,6 +88,7 @@ pub fn reload() {
     crate::measure::forget();
     crate::pdf_fonts::forget();
     crate::pdf::forget_kept();
+    crate::math_font::forget();
 }
 
 /// The program's own folder of fonts: `peekel/fonts` in the user's data folder (`%LOCALAPPDATA%` on Windows, `XDG_DATA_HOME` or

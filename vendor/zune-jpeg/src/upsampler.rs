@@ -169,7 +169,10 @@ pub fn choose_v_samp_function(options: &DecoderOptions) -> UpSampler {
 
 /// Upsample nothing
 pub fn upsample_no_op(
-    _input: &[i16], _in_ref: &[i16], _in_near: &[i16], _scratch_space: &mut [i16],
+    _input: &[i16],
+    _in_ref: &[i16],
+    _in_near: &[i16],
+    _scratch_space: &mut [i16],
     _output: &mut [i16],
 ) {
 }
@@ -193,12 +196,12 @@ mod tests {
         for (jpeg, vertical) in [
             (
                 &include_bytes!("../../../test-images/jpeg/fancy_narrow_422_4x3.jpg")[..],
-                1
+                1,
             ),
             (
                 &include_bytes!("../../../test-images/jpeg/fancy_narrow_420_2x3.jpg")[..],
-                2
-            )
+                2,
+            ),
         ] {
             for width in 1..=6 {
                 for options in [DecoderOptions::new_safe(), DecoderOptions::new_fast()] {
@@ -211,7 +214,11 @@ mod tests {
                     if width > 4 {
                         assert_eq!(
                             component.sample_ratio,
-                            if vertical == 1 { SampleRatios::H } else { SampleRatios::HV }
+                            if vertical == 1 {
+                                SampleRatios::H
+                            } else {
+                                SampleRatios::HV
+                            }
                         );
                         continue;
                     }
@@ -253,24 +260,18 @@ mod tests {
         // A 14x10 4:2:0 image with AC chroma in the partial right/bottom MCU.
         // The RGB hash is the native JDCT_ISLOW + fancy-upsampling result.
         const JPEG: &[u8] = &[
-            0xff, 0xd8, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-            0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-            0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-            0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-            0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-            0x01, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x0a, 0x00, 0x0e, 0x03, 0x01, 0x22, 0x00,
-            0x02, 0x11, 0x00, 0x03, 0x11, 0x00, 0xff, 0xc4, 0x00, 0x14, 0x00, 0x01, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0xff, 0xc4, 0x00, 0x16, 0x10, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x15, 0xff, 0xda, 0x00, 0x0c,
-            0x03, 0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x00, 0x3f, 0x00, 0x00, 0x5f, 0x37, 0xdf,
-            0xff, 0xd9
+            0xff, 0xd8, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+            0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+            0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+            0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0xff,
+            0xc0, 0x00, 0x11, 0x08, 0x00, 0x0a, 0x00, 0x0e, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x00, 0x03, 0x11, 0x00,
+            0xff, 0xc4, 0x00, 0x14, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0xff, 0xc4, 0x00, 0x16, 0x10, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x15, 0xff, 0xda, 0x00, 0x0c, 0x03, 0x01, 0x00, 0x02,
+            0x00, 0x03, 0x00, 0x00, 0x3f, 0x00, 0x00, 0x5f, 0x37, 0xdf, 0xff, 0xd9,
         ];
         for options in [DecoderOptions::new_safe(), DecoderOptions::new_fast()] {
-            let mut decoder = crate::JpegDecoder::new_with_options(
-                zune_core::bytestream::ZCursor::new(JPEG),
-                options
-            );
+            let mut decoder = crate::JpegDecoder::new_with_options(zune_core::bytestream::ZCursor::new(JPEG), options);
             let pixels = decoder.decode().unwrap();
             assert_eq!(pixels.len(), 14 * 10 * 3);
             let hash = pixels.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
@@ -296,19 +297,13 @@ mod tests {
             for (horizontal, vertical, sampler) in [
                 (true, false, choose_horizontal_samp_function(&options)),
                 (false, true, choose_v_samp_function(&options)),
-                (true, true, choose_hv_samp_function(&options))
+                (true, true, choose_hv_samp_function(&options)),
             ] {
                 let row_width = width * if horizontal { 2 } else { 1 };
                 let height = if vertical { 2 } else { 1 };
                 let length = row_width * height;
                 let mut output = vec![-1; length + 5];
-                sampler(
-                    &input,
-                    &near,
-                    &far,
-                    &mut vec![0; width * 2],
-                    &mut output[..length]
-                );
+                sampler(&input, &near, &far, &mut vec![0; width * 2], &mut output[..length]);
                 for y in 0..height {
                     for x in 0..row_width {
                         let source = x / if horizontal { 2 } else { 1 };
@@ -322,23 +317,16 @@ mod tests {
                         let expected = match (horizontal, vertical) {
                             (true, true) => {
                                 let a = 3 * current + i32::from(neighbor[source]);
-                                let b =
-                                    3 * i32::from(input[adjacent]) + i32::from(neighbor[adjacent]);
+                                let b = 3 * i32::from(input[adjacent]) + i32::from(neighbor[adjacent]);
                                 (3 * a + b + if x % 2 == 0 { 8 } else { 7 }) >> 4
                             }
                             (true, false) => {
-                                (3 * current
-                                    + i32::from(input[adjacent])
-                                    + if x % 2 == 0 { 1 } else { 2 })
-                                    >> 2
+                                (3 * current + i32::from(input[adjacent]) + if x % 2 == 0 { 1 } else { 2 }) >> 2
                             }
                             (false, true) => {
-                                (3 * current
-                                    + i32::from(neighbor[source])
-                                    + if y == 0 { 1 } else { 2 })
-                                    >> 2
+                                (3 * current + i32::from(neighbor[source]) + if y == 0 { 1 } else { 2 }) >> 2
                             }
-                            _ => unreachable!()
+                            _ => unreachable!(),
                         };
                         assert_eq!(
                             output[y * row_width + x],
@@ -380,32 +368,26 @@ mod tests {
 
         #[test]
         fn avx2_vertical() {
-            _test_vertical(
-                |a: &[i16], b: &[i16], c: &[i16], d: &mut [i16], e: &mut [i16]| {
-                    // SAFETY: Test guarded behind `target_feature`
-                    unsafe { avx2::upsample_vertical_avx2(a, b, c, d, e) }
-                },
-            )
+            _test_vertical(|a: &[i16], b: &[i16], c: &[i16], d: &mut [i16], e: &mut [i16]| {
+                // SAFETY: Test guarded behind `target_feature`
+                unsafe { avx2::upsample_vertical_avx2(a, b, c, d, e) }
+            })
         }
 
         #[test]
         fn avx2_horizontal() {
-            _test_horizontal(
-                |a: &[i16], b: &[i16], c: &[i16], d: &mut [i16], e: &mut [i16]| {
-                    // SAFETY: Test guarded behind `target_feature`
-                    unsafe { avx2::upsample_horizontal_avx2(a, b, c, d, e) }
-                },
-            )
+            _test_horizontal(|a: &[i16], b: &[i16], c: &[i16], d: &mut [i16], e: &mut [i16]| {
+                // SAFETY: Test guarded behind `target_feature`
+                unsafe { avx2::upsample_horizontal_avx2(a, b, c, d, e) }
+            })
         }
 
         #[test]
         fn avx2_hv() {
-            _test_hv(
-                |a: &[i16], b: &[i16], c: &[i16], d: &mut [i16], e: &mut [i16]| {
-                    // SAFETY: Test guarded behind `target_feature`
-                    unsafe { avx2::upsample_hv_avx2(a, b, c, d, e) }
-                },
-            )
+            _test_hv(|a: &[i16], b: &[i16], c: &[i16], d: &mut [i16], e: &mut [i16]| {
+                // SAFETY: Test guarded behind `target_feature`
+                unsafe { avx2::upsample_hv_avx2(a, b, c, d, e) }
+            })
         }
     }
 
@@ -417,32 +399,26 @@ mod tests {
 
         #[test]
         fn neon_vertical() {
-            _test_vertical(
-                |a: &[i16], b: &[i16], c: &[i16], d: &mut [i16], e: &mut [i16]| {
-                    // SAFETY: Test guarded behind `target_feature`
-                    unsafe { neon::upsample_vertical_neon(a, b, c, d, e) }
-                },
-            );
+            _test_vertical(|a: &[i16], b: &[i16], c: &[i16], d: &mut [i16], e: &mut [i16]| {
+                // SAFETY: Test guarded behind `target_feature`
+                unsafe { neon::upsample_vertical_neon(a, b, c, d, e) }
+            });
         }
 
         #[test]
         fn neon_horizontal() {
-            _test_horizontal(
-                |a: &[i16], b: &[i16], c: &[i16], d: &mut [i16], e: &mut [i16]| {
-                    // SAFETY: Test guarded behind `target_feature`
-                    unsafe { neon::upsample_horizontal_neon(a, b, c, d, e) }
-                },
-            );
+            _test_horizontal(|a: &[i16], b: &[i16], c: &[i16], d: &mut [i16], e: &mut [i16]| {
+                // SAFETY: Test guarded behind `target_feature`
+                unsafe { neon::upsample_horizontal_neon(a, b, c, d, e) }
+            });
         }
 
         #[test]
         fn neon_hv() {
-            _test_hv(
-                |a: &[i16], b: &[i16], c: &[i16], d: &mut [i16], e: &mut [i16]| {
-                    // SAFETY: Test guarded behind `target_feature`
-                    unsafe { neon::upsample_hv_neon(a, b, c, d, e) }
-                },
-            );
+            _test_hv(|a: &[i16], b: &[i16], c: &[i16], d: &mut [i16], e: &mut [i16]| {
+                // SAFETY: Test guarded behind `target_feature`
+                unsafe { neon::upsample_hv_neon(a, b, c, d, e) }
+            });
         }
     }
 
@@ -508,20 +484,8 @@ mod tests {
         let mut output_scalar = vec![0i16; width * 4];
         let mut output_fast = vec![0i16; width * 4];
 
-        scalar::upsample_hv(
-            &input,
-            &in_near,
-            &in_far,
-            &mut scratch_scalar,
-            &mut output_scalar,
-        );
-        upsampler(
-            &input,
-            &in_near,
-            &in_far,
-            &mut scratch_fast,
-            &mut output_fast,
-        );
+        scalar::upsample_hv(&input, &in_near, &in_far, &mut scratch_scalar, &mut output_scalar);
+        upsampler(&input, &in_near, &in_far, &mut scratch_fast, &mut output_fast);
 
         assert_eq!(output_scalar, output_fast);
     }

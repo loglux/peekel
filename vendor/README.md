@@ -1,7 +1,7 @@
 # Crates of other projects, kept here with a change for Peekel
 
 Not members of the workspace (`exclude` in `Cargo.toml`), so our lints do not judge their code; `hayro`, `hayro-syntax`, `hayro-interpret`,
-`hayro-font` and `vello_common` take the place of the crates.io ones through `[patch.crates-io]`. Each keeps its own licence files. Every change of ours is marked `PEEKEL`.
+`hayro-font`, `vello_common` and `parley_engine` take the place of the crates.io ones through `[patch.crates-io]`. Each keeps its own licence files. Every change of ours is marked `PEEKEL`.
 
 | Folder | What | From | Licence |
 |---|---|---|---|
@@ -12,6 +12,22 @@ Not members of the workspace (`exclude` in `Cargo.toml`), so our lints do not ju
 | `vello_common` | what hayro's rasterizer (vello_cpu) is built on, 0.4.0 | crates.io, `vello_common` 0.4.0 (github.com/linebender/vello) | MIT OR Apache-2.0 |
 | `zune-jpeg` | the JPEG decoder, 0.5.16-rc4 | github.com/etemesi254/zune-image, branch `dev`, commit `b077e9badc9257e7e9b206f0a3f3f2fc7ad64227` (27 November 2026), `crates/zune-jpeg` | MIT OR Apache-2.0 OR Zlib |
 | `zune-core` | what zune-jpeg is built on, 0.5.4 | the same commit, `crates/zune-core` | MIT OR Apache-2.0 OR Zlib |
+| `parley_engine` | parley's text engine, 0.14.0, lines broken by ICU's rules of Unicode 17 (`src/analysis.rs`, `line_segmenter_impl`; `icu_segmenter`'s `unstable` feature in its `Cargo.toml`), not of Unicode 15.1; peekel-core's docs/internal/layout.md, "Line breaking by Unicode 17's rules". Guard: `inline::lines::tests::parley_breaks_lines_by_unicode_17s_rules` | crates.io, `parley_engine` 0.14.0 (github.com/linebender/parley); its `Cargo.lock` left out | Apache-2.0 OR MIT |
+
+## To go with hayro 0.11 (21 December 2026)
+
+Three changes of ours were offered to hayro (LaurenzV/hayro#1953, #1954, #1963) and hayro's maintainer fixed all three his own way, so none was
+sent as a pull request of ours; the fixes are in hayro's `main` and in no release yet (0.10.0 of 7 December 2026 is the latest). **When hayro
+0.11 is out, these copies go**, each after its test (the one named in "Every change", below) passes on the new version without it:
+
+| Ours | Fixed there by | Our test that must pass without the copy |
+|---|---|---|
+| A TrueType font with a broken `loca` (`hayro-font`: `program/mod.rs`; #1953) | #1975 (12 December 2026) | `a_font_whose_table_of_glyphs_is_broken_is_drawn` (and `issue2537r.pdf`, `issue11131_reduced.pdf`) |
+| The fixed-pitch flag read from the descriptor (`hayro-font`: `lib.rs`; #1954) | #1977 (12 December 2026: the flag trusted only when the widths are all one) | `a_monospace_font_not_in_the_file_is_asked_for_as_monospace` (and `issue11915.pdf`, Consolas) |
+| Vertical forms of a CJK font not in the file (`hayro-font`: `cid.rs`, `program/mod.rs`; #1963) | #1991 (15 December 2026) | `vertical_japanese_in_a_font_not_in_the_file_takes_the_vertical_forms` (and `vertical_rotated_fallback_glyphs.pdf`) |
+
+Taking 0.11 is done as below ("Taking a newer hayro"); the other changes in the list stay until hayro does them. The ToUnicode copy of
+`Identity-H` (issue5801) is not of these: it is not fixed in hayro's `main` (see its own section, and the issue).
 
 ## Taking a newer hayro (8 December 2026: 0.9 to 0.10)
 
@@ -49,9 +65,10 @@ the folder on this PC) cannot run there as they are.
 | A RunLength stream with no end byte | `hayro-syntax`: `filter/run_length.rs` | page 9 of `features.pdf` (`core/tests/pdf_golden.rs`); `run_length_without_its_end` in the crate | no | only with a real public file |
 | A page the file lost keeps its place | `hayro-syntax`: `page.rs` | `core/tests/pdf.rs` `a_page_the_file_lost_keeps_its_place` | no | only with a real public file |
 | A font not in the file when the standard one lacks its letters (`lacking`, `named_only`) | `hayro-font`: `standard_font.rs`, `lib.rs` | `pdf_fonts::tests` (`not-embedded*.pdf`) | no | no: the core's resolver answers a standard font with a full one (8 December 2026); this is for a machine with none of them (Android before Tinos is fetched) |
-| The fixed-pitch flag read from the descriptor | `hayro-font`: `lib.rs` | `pdf_fonts::tests` `a_monospace_font_not_in_the_file_is_asked_for_as_monospace` | no | offered as LaurenzV/hayro#1954 with `pick_standard_font` trusting the flag for a monospace name only (the flag alone makes Calibri of `issue11915.pdf` monospace) |
-| A TrueType font with a broken `loca` | `hayro-font`: `program/mod.rs` | `pdf_fonts::tests` `a_font_whose_table_of_glyphs_is_broken_is_drawn` | no | yes: pdf.js's `issue2537r.pdf`, `issue11131_reduced.pdf` |
-| Vertical forms (`vert`) in vertical text of a CJK font not in the file | `hayro-font`: `cid.rs`, `program/mod.rs` | `pdf_fonts::tests` `vertical_japanese_in_a_font_not_in_the_file_takes_the_vertical_forms` | no | offered as LaurenzV/hayro#1963 (the author, 8 December 2026): pdf.js's `vertical_rotated_fallback_glyphs.pdf`, `pattern_text_rotated_fallback_glyphs.pdf` (not in hayro's tests) |
+| The fixed-pitch flag read from the descriptor | `hayro-font`: `lib.rs` | `pdf_fonts::tests` `a_monospace_font_not_in_the_file_is_asked_for_as_monospace` | no | offered as LaurenzV/hayro#1954 with `pick_standard_font` trusting the flag for a monospace name only (the flag alone makes Calibri of `issue11915.pdf` monospace); fixed there by #1977 (merged 12 December 2026, another way: the flag trusted only when the widths are all one; not in a release yet): try the next version on issue11915 and Consolas, then drop this copy |
+| A `ToUnicode` that is an identity map (told by its content) does not choose the glyphs of a font not in the file | `hayro-font`: `cid.rs` | `pdf_fonts::tests` `an_identity_map_as_to_unicode_does_not_choose_the_letters` (`not-embedded-glyph-ids.pdf`) | no | yes: pdf.js's `issue5801.pdf`; not asked yet (the author's yes); offered as a compatibility with pdf.js: LaurenzV/hayro#2145 (21 December 2026; reproduced on their `main` `6010815`, 0.10.0 is their latest release) |
+| A TrueType font with a broken `loca` | `hayro-font`: `program/mod.rs` | `pdf_fonts::tests` `a_font_whose_table_of_glyphs_is_broken_is_drawn` | no | yes: pdf.js's `issue2537r.pdf`, `issue11131_reduced.pdf`; offered as LaurenzV/hayro#1953, fixed there by #1975 (merged 12 December 2026, not in a release yet): this copy goes with the next version |
+| Vertical forms (`vert`) in vertical text of a CJK font not in the file | `hayro-font`: `cid.rs`, `program/mod.rs` | `pdf_fonts::tests` `vertical_japanese_in_a_font_not_in_the_file_takes_the_vertical_forms` | no | offered as LaurenzV/hayro#1963 (the author, 8 December 2026): pdf.js's `vertical_rotated_fallback_glyphs.pdf`, `pattern_text_rotated_fallback_glyphs.pdf` (not in hayro's tests); fixed there the same way by LaurenzV/hayro#1991 (merged 15 December 2026, not in a release yet: 0.10.0 is the latest): this copy goes with the next version |
 | Text shown to clip by whose glyphs have no outline clips everything | `hayro-interpret`: `interpret/state.rs`, `interpret/text.rs`, `interpret/mod.rs` | `core/tests/pdf.rs` `text_that_clips_by_glyphs_with_no_outline_lets_nothing_through` | no | not yet asked: pdf.js's `recursiveCompositGlyf.pdf` (not in hayro's tests) |
 | A tiling step of nearly nothing taken as the cell's size | `hayro-interpret`: `pattern.rs` | `core/tests/pdf.rs` `a_tiling_pattern_of_a_step_of_nearly_nothing_fills_its_area` | no | not yet asked: pdf.js's `tiling-pattern-tiny-steps.pdf` (not in hayro's tests) |
 | A transfer function applied to tiling patterns; `/Identity` in a `TR` array | `hayro-interpret`: `pattern.rs`, `function/mod.rs`, `interpret/state.rs` | `core/tests/pdf.rs` `a_transfer_function_turns_the_colours_of_tiling_patterns_and_reads_identity_in_an_array` | no | not yet asked: pdf.js's `transfer_maps.pdf` (not in hayro's tests) |
@@ -71,6 +88,10 @@ picture fall a little below the size drawn (0 per cent by default). Measured: do
 
 Changes besides `dct.rs`: `src/filter/mod.rs` exports `set_reduced_jpeg_slack`; `hayro-syntax/Cargo.toml` takes `zune-jpeg` from
 `../zune-jpeg`; the two zune crates allow two warnings of their own in their `Cargo.toml` (`unused_attributes`, `dead_code`).
+Since 10 December 2026 `core` takes the same `zune-jpeg` from `vendor/zune-jpeg` too, for the large JPEGs of a book decoded smaller
+(`decode::reduced_jpeg`, docs/internal/formats.md "No limit of pixels for a whole book"); crates.io had 0.5.15 as its newest
+stable release and 0.5.16-rc3 (19 October 2026) as its newest that day; the vendored copy stays until a release holds the reduced
+IDCT (the rule below).
 
 **When to drop it.** When zune-jpeg publishes the reduced IDCT (0.5.16 or later), `zune-jpeg` and `zune-core` go and
 `hayro-syntax` takes zune-jpeg from crates.io; when hayro decodes a JPEG at a reduced size itself, `hayro-syntax` goes too (the
@@ -167,6 +188,36 @@ any other font not in the file, of the kind the standard font is (serif, monospa
 descendant font (`FallbackFontQuery::described`, new in `src/lib.rs`: a Type0 font's descriptor is not in its own dictionary); the
 standard font only if the resolver gives none, and Symbol and ZapfDingbats keep theirs. The ToUnicode map then gives each code its
 letter in the font found. Tested by `core/tests/pdf/not-embedded-cid.pdf` (`pdf_fonts::tests`; fails without the change).
+
+**`hayro-font`: a `ToUnicode` that is an identity map (21 December 2026).** A composite font not in the file is drawn by Unicode: the
+`ToUnicode` map gives each code its letter, the letter its glyph in the font found (`Type0Font::map_code`, `map_via_unicode`). pdf.js's
+`issue5801.pdf` (a Polish timetable written by a converter) has `/ToUnicode` a copy of the predefined `Identity-H` CMap, `<0000> <FFFF>`
+to the CIDs 0 on, which holds no letters; hayro took the code for the letter's Unicode value, so the codes, which are the glyphs'
+numbers in the writer's Arial Black (a letter's is its Unicode value less 29), drew "1" for "N" and "6R" for "So". With no `ToUnicode` at
+all hayro takes the code for the glyph's number in the font found; `Type0Font::to_unicode_is_identity` (new, `src/cid.rs`,
+`is_identity_map`) makes it so for an identity map, for glyphs only (the text of the page, `char_code_to_unicode`, keeps the map, as
+pdf.js's 11915 wants). An identity map is told by what it holds, not by its name: its only mapping one `cidrange <0000> <FFFF> 0`, no base
+map, no `bfchar` or `bfrange` (pdf.js asks the name as well; a copy under another name says as little about letters). Tested by
+`core/tests/pdf/not-embedded-glyph-ids.pdf` (`pdf_fonts::tests`; four lines: the copy, no `ToUnicode`, a copy under another name, which
+come out alike, and a copy with `bfchar` entries that name letters, which is used; fails without the change).
+
+What is left is a limit of the file, not a fault of the reader: the font is not in the file, and with it there is no table of its
+glyphs' names (`post`), so a glyph's number says nothing beyond what the writer's font alone knows. The first 258 glyphs of a Microsoft
+font stand in the Macintosh standard order, so the Latin letters and figures come out right in any Arial; past 258 every font has its
+own order, and no renderer can recover a Polish letter ("ą", "ł", "ś") from its number without that very font. The page of
+`issue5801.pdf` as drawn here: "PLAN_LATO_2014_2015", "czwartek", "Grupa" right, and the Polish letters as the glyphs of those numbers in
+the font found (Arial Bold here, the file's is Arial Black: "piÐtek" for "piątek").
+
+**Upstream (21 December 2026).** Not fixed in hayro's `main` (`6010815`, 20 December 2026): `hayro-font/src/cid.rs`'s `lookup_unicode`
+still takes the code of a `cidrange` for a letter. Reproduced there with the renderer's own example and the Liberation fonts of its
+`tests/assets` on the first version of `not-embedded-glyph-ids.pdf` (two lines): the line whose font has the copy is drawn "3/$1 /$72
+12:<", the line of the same codes without a `ToUnicode` "PLAN LATO NOWY". pdf.js (`fee7cd0`) leaves such a map out: `src/core/cmap.js`
+`isIdentityCMap` (the name and all 0x10000 codes to themselves), `src/core/evaluator.js` `readToUnicode` (an `IdentityToUnicodeMap`), and
+`src/core/fonts.js`, which does not use one to choose glyphs (`if (!(this.toUnicode instanceof IdentityToUnicodeMap))`);
+`issue5801.pdf` is its own test (`test_manifest.json`). Offered to hayro as a compatibility with pdf.js, not as a fault, with the
+change in outline and an offer of a pull request: **LaurenzV/hayro#2145** (21 December 2026).
+
+**When to drop it.** When hayro leaves out an identity CMap given as `ToUnicode` (offered: LaurenzV/hayro#2145).
 
 **`hayro-font`: a TrueType font with a broken table of glyphs (7 December 2026).** A font in the file whose `loca` is broken was
 not drawn, or only in part: `head` naming its format 256 (pdf.js's `issue2537r.pdf`; each letter a box), or the glyphs stored out

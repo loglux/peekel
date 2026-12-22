@@ -56,9 +56,7 @@ use zune_core::options::DecoderOptions;
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[cfg(feature = "x86")]
-pub use crate::color_convert::avx::{
-    ycbcr_to_bgr_avx2, ycbcr_to_bgra_avx2, ycbcr_to_rgb_avx2, ycbcr_to_rgba_avx2
-};
+pub use crate::color_convert::avx::{ycbcr_to_bgr_avx2, ycbcr_to_bgra_avx2, ycbcr_to_rgb_avx2, ycbcr_to_rgba_avx2};
 use crate::decoder::ColorConvert16Ptr;
 
 mod avx;
@@ -66,9 +64,7 @@ mod neon64;
 mod scalar;
 
 #[allow(unused_variables)]
-pub fn choose_ycbcr_to_rgb_convert_func(
-    type_need: ColorSpace, options: &DecoderOptions
-) -> Option<ColorConvert16Ptr> {
+pub fn choose_ycbcr_to_rgb_convert_func(type_need: ColorSpace, options: &DecoderOptions) -> Option<ColorConvert16Ptr> {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[cfg(feature = "x86")]
     {
@@ -83,7 +79,7 @@ pub fn choose_ycbcr_to_rgb_convert_func(
                 ColorSpace::RGBA => return Some(ycbcr_to_rgba_avx2),
                 ColorSpace::BGR => return Some(ycbcr_to_bgr_avx2),
                 ColorSpace::BGRA => return Some(ycbcr_to_bgra_avx2),
-                _ => () // fall through to scalar, which has more types
+                _ => (), // fall through to scalar, which has more types
             };
         }
     }
@@ -91,14 +87,14 @@ pub fn choose_ycbcr_to_rgb_convert_func(
     {
         if options.use_neon() {
             use crate::color_convert::neon64::{
-                ycbcr_to_bgr_neon, ycbcr_to_bgra_neon, ycbcr_to_rgb_neon, ycbcr_to_rgba_neon
+                ycbcr_to_bgr_neon, ycbcr_to_bgra_neon, ycbcr_to_rgb_neon, ycbcr_to_rgba_neon,
             };
             match type_need {
                 ColorSpace::RGB => return Some(ycbcr_to_rgb_neon),
                 ColorSpace::RGBA => return Some(ycbcr_to_rgba_neon),
                 ColorSpace::BGR => return Some(ycbcr_to_bgr_neon),
                 ColorSpace::BGRA => return Some(ycbcr_to_bgra_neon),
-                _ => () // fall through to scalar, which has more types
+                _ => (), // fall through to scalar, which has more types
             }
         }
     }
@@ -108,25 +104,18 @@ pub fn choose_ycbcr_to_rgb_convert_func(
         ColorSpace::RGBA => Some(scalar::ycbcr_to_rgba_inner_16_scalar::<false>),
         ColorSpace::BGRA => Some(scalar::ycbcr_to_rgba_inner_16_scalar::<true>),
         ColorSpace::BGR => Some(scalar::ycbcr_to_rgb_inner_16_scalar::<true>),
-        _ => None
+        _ => None,
     };
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::color_convert::scalar::{
-        ycbcr_to_rgb_inner_16_scalar, ycbcr_to_rgba_inner_16_scalar
-    };
+    use crate::color_convert::scalar::{ycbcr_to_rgb_inner_16_scalar, ycbcr_to_rgba_inner_16_scalar};
 
     #[test]
     fn native_color_coefficient_precision() {
-        let formats = [
-            ColorSpace::RGB,
-            ColorSpace::RGBA,
-            ColorSpace::BGR,
-            ColorSpace::BGRA
-        ];
+        let formats = [ColorSpace::RGB, ColorSpace::RGBA, ColorSpace::BGR, ColorSpace::BGRA];
         let options = DecoderOptions::default();
         let y: [i16; 16] = core::array::from_fn(|index| (index * 17) as i16);
         for format in formats {
@@ -135,7 +124,7 @@ mod tests {
                 ColorSpace::RGBA => ycbcr_to_rgba_inner_16_scalar::<false>,
                 ColorSpace::BGR => ycbcr_to_rgb_inner_16_scalar::<true>,
                 ColorSpace::BGRA => ycbcr_to_rgba_inner_16_scalar::<true>,
-                _ => unreachable!()
+                _ => unreachable!(),
             };
             let channels = format.num_components();
             let dispatched = choose_ycbcr_to_rgb_convert_func(format, &options).unwrap();
@@ -156,8 +145,7 @@ mod tests {
                             let cr = i32::from(cr) - 128;
                             let y = i32::from(y[index]);
                             let red = (y + ((91_881 * cr + 32_768) >> 16)).clamp(0, 255) as u8;
-                            let green = (y + ((-46_802 * cr - 22_554 * cb + 32_768) >> 16))
-                                .clamp(0, 255) as u8;
+                            let green = (y + ((-46_802 * cr - 22_554 * cb + 32_768) >> 16)).clamp(0, 255) as u8;
                             let blue = (y + ((116_130 * cb + 32_768) >> 16)).clamp(0, 255) as u8;
                             let expected = if matches!(format, ColorSpace::BGR | ColorSpace::BGRA) {
                                 [blue, green, red, 255]
@@ -180,8 +168,8 @@ mod tests {
             (
                 core::array::from_fn(|index| (index * 17) as i16),
                 core::array::from_fn(|index| (255 - index * 13) as i16),
-                core::array::from_fn(|index| (index * 11) as i16)
-            )
+                core::array::from_fn(|index| (index * 11) as i16),
+            ),
         ];
         let mut state = 0xC0FF_EE12_u32;
         for _ in 0..256 {
@@ -192,15 +180,17 @@ mod tests {
             vectors.push((
                 core::array::from_fn(|_| next()),
                 core::array::from_fn(|_| next()),
-                core::array::from_fn(|_| next())
+                core::array::from_fn(|_| next()),
             ));
         }
         vectors
     }
 
     fn assert_converter_matches_scalar(
-        vector: ColorConvert16Ptr, scalar: ColorConvert16Ptr, output_size: usize,
-        has_alpha: bool
+        vector: ColorConvert16Ptr,
+        scalar: ColorConvert16Ptr,
+        output_size: usize,
+        has_alpha: bool,
     ) {
         const OFFSET: usize = 7;
         const GUARD: usize = 11;
@@ -216,9 +206,7 @@ mod tests {
             assert_eq!(actual_offset, OFFSET + output_size);
             assert_eq!(actual, expected);
             assert!(actual[..OFFSET].iter().all(|byte| *byte == SENTINEL));
-            assert!(actual[OFFSET + output_size..]
-                .iter()
-                .all(|byte| *byte == SENTINEL));
+            assert!(actual[OFFSET + output_size..].iter().all(|byte| *byte == SENTINEL));
             if has_alpha {
                 assert!(actual[OFFSET + 3..OFFSET + output_size]
                     .iter()
@@ -251,18 +239,8 @@ mod tests {
         if !std::is_x86_feature_detected!("avx2") {
             return;
         }
-        assert_converter_matches_scalar(
-            ycbcr_to_bgr_avx2,
-            ycbcr_to_rgb_inner_16_scalar::<true>,
-            48,
-            false
-        );
-        assert_converter_matches_scalar(
-            ycbcr_to_bgra_avx2,
-            ycbcr_to_rgba_inner_16_scalar::<true>,
-            64,
-            true
-        );
+        assert_converter_matches_scalar(ycbcr_to_bgr_avx2, ycbcr_to_rgb_inner_16_scalar::<true>, 48, false);
+        assert_converter_matches_scalar(ycbcr_to_bgra_avx2, ycbcr_to_rgba_inner_16_scalar::<true>, 64, true);
 
         let options = DecoderOptions::default();
         assert!(options.use_avx2());
@@ -270,13 +248,13 @@ mod tests {
             choose_ycbcr_to_rgb_convert_func(ColorSpace::BGR, &options).unwrap(),
             ycbcr_to_rgb_inner_16_scalar::<true>,
             48,
-            false
+            false,
         );
         assert_converter_matches_scalar(
             choose_ycbcr_to_rgb_convert_func(ColorSpace::BGRA, &options).unwrap(),
             ycbcr_to_rgba_inner_16_scalar::<true>,
             64,
-            true
+            true,
         );
     }
 
@@ -285,18 +263,8 @@ mod tests {
     fn neon_bgr_and_bgra_match_scalar() {
         use crate::color_convert::neon64::{ycbcr_to_bgr_neon, ycbcr_to_bgra_neon};
 
-        assert_converter_matches_scalar(
-            ycbcr_to_bgr_neon,
-            ycbcr_to_rgb_inner_16_scalar::<true>,
-            48,
-            false
-        );
-        assert_converter_matches_scalar(
-            ycbcr_to_bgra_neon,
-            ycbcr_to_rgba_inner_16_scalar::<true>,
-            64,
-            true
-        );
+        assert_converter_matches_scalar(ycbcr_to_bgr_neon, ycbcr_to_rgb_inner_16_scalar::<true>, 48, false);
+        assert_converter_matches_scalar(ycbcr_to_bgra_neon, ycbcr_to_rgba_inner_16_scalar::<true>, 64, true);
 
         let options = DecoderOptions::default();
         assert!(options.use_neon());
@@ -304,13 +272,13 @@ mod tests {
             choose_ycbcr_to_rgb_convert_func(ColorSpace::BGR, &options).unwrap(),
             ycbcr_to_rgb_inner_16_scalar::<true>,
             48,
-            false
+            false,
         );
         assert_converter_matches_scalar(
             choose_ycbcr_to_rgb_convert_func(ColorSpace::BGRA, &options).unwrap(),
             ycbcr_to_rgba_inner_16_scalar::<true>,
             64,
-            true
+            true,
         );
     }
 

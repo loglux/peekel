@@ -490,26 +490,25 @@ pub fn page_size(path: &Path, page: usize) -> Result<((u32, u32), usize), Decode
     let data = bytes_for(path, Some(page))?;
     // on a thread of its own as the text is: a file made to hurt is an error and not the end of the caller
     std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name("djvu size".to_string())
-            .stack_size(crate::guard::STACK)
-            .spawn_scoped(scope, || {
-                let document = Document::parse(&data).map_err(unreadable)?;
-                let count = document.page_count();
-                if count == 0 {
-                    return Err(unreadable("the document has no pages"));
-                }
-                let page = document.page(page.min(count - 1)).map_err(unreadable)?;
-                let (w, h) = (u32::from(page.info.width), u32::from(page.info.height));
-                let shown = match page.info.rotation {
-                    Rotation::Ccw90 | Rotation::Cw90 => (h, w),
-                    Rotation::None | Rotation::Turn180 => (w, h),
-                };
-                Ok((shown, count))
-            })
-            .map_err(unreadable)?
-            .join()
-            .unwrap_or_else(|_| Err(unreadable("the size of the page could not be read")))
+        crate::guard::spawn_scoped_large(scope, "djvu size", || {
+            let document = Document::parse(&data).map_err(unreadable)?;
+            let count = document.page_count();
+            if count == 0 {
+                return Err(unreadable("the document has no pages"));
+            }
+            let page = document.page(page.min(count - 1)).map_err(unreadable)?;
+            let (w, h) = (u32::from(page.info.width), u32::from(page.info.height));
+            let shown = match page.info.rotation {
+                Rotation::Ccw90 | Rotation::Cw90 => (h, w),
+                Rotation::None | Rotation::Turn180 => (w, h),
+            };
+            Ok((shown, count))
+        })
+        .map_err(unreadable)?
+        .join()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| Err(unreadable("the size of the page could not be read")))
     })
 }
 
@@ -839,19 +838,18 @@ pub fn find_on_page(path: &Path, page: usize, needle: &str) -> Result<Option<Fou
     let data = bytes_for(path, Some(page))?;
     // on a thread of its own as the text is: a file made to hurt is an error and not the end of the caller
     std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name("djvu words".to_string())
-            .stack_size(crate::guard::STACK)
-            .spawn_scoped(scope, || {
-                let document = Document::parse(&data).map_err(unreadable)?;
-                let page = document.page(page).map_err(unreadable)?;
-                let size = (u32::from(page.info.width), u32::from(page.info.height));
-                let words = page.words().map_err(unreadable)?;
-                Ok::<_, DecodeError>(words.map(|words| (peekel_djvu::text::locate(&words, needle), size)))
-            })
-            .map_err(unreadable)?
-            .join()
-            .unwrap_or_else(|_| Err(unreadable("the words could not be read")))
+        crate::guard::spawn_scoped_large(scope, "djvu words", || {
+            let document = Document::parse(&data).map_err(unreadable)?;
+            let page = document.page(page).map_err(unreadable)?;
+            let size = (u32::from(page.info.width), u32::from(page.info.height));
+            let words = page.words().map_err(unreadable)?;
+            Ok::<_, DecodeError>(words.map(|words| (peekel_djvu::text::locate(&words, needle), size)))
+        })
+        .map_err(unreadable)?
+        .join()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| Err(unreadable("the words could not be read")))
     })
 }
 
@@ -860,20 +858,50 @@ pub fn find_on_page(path: &Path, page: usize, needle: &str) -> Result<Option<Fou
 pub fn page_words(path: &Path, page: usize) -> Result<Option<PageWords>, DecodeError> {
     let data = bytes_for(path, Some(page))?;
     std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name("djvu words".to_string())
-            .stack_size(crate::guard::STACK)
-            .spawn_scoped(scope, || {
-                let document = Document::parse(&data).map_err(unreadable)?;
-                let page = document
-                    .page(page.min(document.page_count().saturating_sub(1)))
-                    .map_err(unreadable)?;
-                let size = (u32::from(page.info.width), u32::from(page.info.height));
-                Ok::<_, DecodeError>(page.words().map_err(unreadable)?.map(|words| (words, size)))
-            })
-            .map_err(unreadable)?
-            .join()
-            .unwrap_or_else(|_| Err(unreadable("the words could not be read")))
+        crate::guard::spawn_scoped_large(scope, "djvu words", || {
+            let document = Document::parse(&data).map_err(unreadable)?;
+            let page = document
+                .page(page.min(document.page_count().saturating_sub(1)))
+                .map_err(unreadable)?;
+            let size = (u32::from(page.info.width), u32::from(page.info.height));
+            Ok::<_, DecodeError>(page.words().map_err(unreadable)?.map(|words| (words, size)))
+        })
+        .map_err(unreadable)?
+        .join()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| Err(unreadable("the words could not be read")))
+    })
+}
+
+/// The words of a page, the paragraph zone each is in (`peekel_djvu::text::words_in_paragraphs`), and the size of the page.
+pub type ParagraphWords = (Vec<peekel_djvu::text::Word>, Vec<Option<usize>>, (u32, u32));
+
+/// As [`page_words`], each word with the paragraph zone of the text layer it is in (`None` for one in none: most pages have no
+/// paragraph zones), and how many pages the file has. The words are `None` for a page past the end (it is not the last, here), as for
+/// one with no text layer.
+pub fn page_words_in_paragraphs(path: &Path, page: usize) -> Result<(Option<ParagraphWords>, usize), DecodeError> {
+    let data = bytes_for(path, Some(page))?;
+    std::thread::scope(|scope| {
+        crate::guard::spawn_scoped_large(scope, "djvu words", || {
+            let document = Document::parse(&data).map_err(unreadable)?;
+            let count = document.page_count();
+            if page >= count {
+                return Ok((None, count));
+            }
+            let page = document.page(page).map_err(unreadable)?;
+            let size = (u32::from(page.info.width), u32::from(page.info.height));
+            let words = page.words_in_paragraphs().map_err(unreadable)?.map(|found| {
+                let (words, paragraphs) = found.into_iter().unzip();
+                (words, paragraphs, size)
+            });
+            Ok::<_, DecodeError>((words, count))
+        })
+        .map_err(unreadable)?
+        .join()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| Err(unreadable("the words could not be read")))
     })
 }
 
@@ -882,19 +910,18 @@ pub fn page_words(path: &Path, page: usize) -> Result<Option<PageWords>, DecodeE
 pub fn page_text(path: &Path, page: usize) -> Result<Option<String>, DecodeError> {
     let data = bytes_for(path, Some(page))?;
     std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name("djvu text".to_string())
-            .stack_size(crate::guard::STACK)
-            .spawn_scoped(scope, || {
-                let document = Document::parse(&data).map_err(unreadable)?;
-                let page = document
-                    .page(page.min(document.page_count().saturating_sub(1)))
-                    .map_err(unreadable)?;
-                page.text().map_err(unreadable)
-            })
-            .map_err(unreadable)?
-            .join()
-            .unwrap_or_else(|_| Err(unreadable("the text could not be read")))
+        crate::guard::spawn_scoped_large(scope, "djvu text", || {
+            let document = Document::parse(&data).map_err(unreadable)?;
+            let page = document
+                .page(page.min(document.page_count().saturating_sub(1)))
+                .map_err(unreadable)?;
+            page.text().map_err(unreadable)
+        })
+        .map_err(unreadable)?
+        .join()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| Err(unreadable("the text could not be read")))
     })
 }
 
@@ -904,24 +931,23 @@ pub fn page_texts(path: &Path) -> Result<Option<Vec<String>>, DecodeError> {
     let data = bytes_of(path)?;
     // read on a thread of its own, so that a surprise in a file made to hurt is an error and not the end of the caller
     let texts = std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name("djvu text".to_string())
-            .stack_size(crate::guard::STACK)
-            .spawn_scoped(scope, || {
-                let document = Document::parse(&data).map_err(unreadable)?;
-                let mut any = false;
-                let texts: Vec<String> = (0..document.page_count())
-                    .map(|index| {
-                        let text = document.page(index).ok().and_then(|p| p.text().ok().flatten());
-                        any |= text.is_some();
-                        text.unwrap_or_default()
-                    })
-                    .collect();
-                Ok::<_, DecodeError>(any.then_some(texts))
-            })
-            .map_err(unreadable)?
-            .join()
-            .unwrap_or_else(|_| Err(unreadable("the text could not be read")))
+        crate::guard::spawn_scoped_large(scope, "djvu text", || {
+            let document = Document::parse(&data).map_err(unreadable)?;
+            let mut any = false;
+            let texts: Vec<String> = (0..document.page_count())
+                .map(|index| {
+                    let text = document.page(index).ok().and_then(|p| p.text().ok().flatten());
+                    any |= text.is_some();
+                    text.unwrap_or_default()
+                })
+                .collect();
+            Ok::<_, DecodeError>(any.then_some(texts))
+        })
+        .map_err(unreadable)?
+        .join()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| Err(unreadable("the text could not be read")))
     })?;
     Ok(texts)
 }
@@ -933,33 +959,32 @@ pub fn contents(path: &Path) -> Result<Option<Vec<ContentsItem>>, DecodeError> {
     let data = bytes_for(path, None)?;
     // read on a thread of its own, as the text is
     std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name("djvu contents".to_string())
-            .stack_size(crate::guard::STACK)
-            .spawn_scoped(scope, || {
-                let document = Document::parse(&data).map_err(unreadable)?;
-                let Some(chunk) = document.bookmarks() else {
-                    return Ok(None);
-                };
-                let tree = peekel_djvu::nav::parse(chunk.data).map_err(unreadable)?;
-                let entries = document
-                    .directory()
-                    .map(|d| d.entries().unwrap_or_default())
-                    .unwrap_or_default();
-                let pages = document.page_count();
-                let items: Vec<ContentsItem> = peekel_djvu::nav::flatten(&tree)
-                    .into_iter()
-                    .map(|(depth, b)| ContentsItem {
-                        depth,
-                        title: b.title.clone(),
-                        page: peekel_djvu::nav::page_of(&b.address, &entries, pages),
-                    })
-                    .collect();
-                Ok::<_, DecodeError>((!items.is_empty()).then_some(items))
-            })
-            .map_err(unreadable)?
-            .join()
-            .unwrap_or_else(|_| Err(unreadable("the contents could not be read")))
+        crate::guard::spawn_scoped_large(scope, "djvu contents", || {
+            let document = Document::parse(&data).map_err(unreadable)?;
+            let Some(chunk) = document.bookmarks() else {
+                return Ok(None);
+            };
+            let tree = peekel_djvu::nav::parse(chunk.data).map_err(unreadable)?;
+            let entries = document
+                .directory()
+                .map(|d| d.entries().unwrap_or_default())
+                .unwrap_or_default();
+            let pages = document.page_count();
+            let items: Vec<ContentsItem> = peekel_djvu::nav::flatten(&tree)
+                .into_iter()
+                .map(|(depth, b)| ContentsItem {
+                    depth,
+                    title: b.title.clone(),
+                    page: peekel_djvu::nav::page_of(&b.address, &entries, pages),
+                })
+                .collect();
+            Ok::<_, DecodeError>((!items.is_empty()).then_some(items))
+        })
+        .map_err(unreadable)?
+        .join()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| Err(unreadable("the contents could not be read")))
     })
 }
 

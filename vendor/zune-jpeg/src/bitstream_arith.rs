@@ -362,9 +362,7 @@ impl BitStreamArithmetic {
     }
 
     /// Decode the next bit, using the provided context index
-    fn decode_bit<T>(
-        &mut self, context: &mut StatisticsEntry, reader: &mut ZReader<T>,
-    ) -> Result<u8, DecodeErrors>
+    fn decode_bit<T>(&mut self, context: &mut StatisticsEntry, reader: &mut ZReader<T>) -> Result<u8, DecodeErrors>
     where
         T: ZByteReaderTrait,
     {
@@ -396,14 +394,13 @@ impl BitStreamArithmetic {
     ///
     /// The decoded coefficient is written to `dc_prediction` and the difference to `last_dc_diff`.
     ///
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::unwrap_used
-    )]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::unwrap_used)]
     #[inline(always)]
     fn decode_dc<T>(
-        &mut self, reader: &mut ZReader<T>, dc_table: &mut ArithDCTables, dc_prediction: &mut i32,
+        &mut self,
+        reader: &mut ZReader<T>,
+        dc_table: &mut ArithDCTables,
+        dc_prediction: &mut i32,
         last_dc_diff: &mut i32,
     ) -> Result<bool, DecodeErrors>
     where
@@ -429,7 +426,11 @@ impl BitStreamArithmetic {
         let leading_bins = &mut dc_table.leading[size_class];
 
         let d = self.decode_bit(&mut leading_bins.s0, reader)?;
-        let dc_diff: i32 = if d == 0 { 0 } else { self.decode_v_dc(size_class, dc_table, reader)? };
+        let dc_diff: i32 = if d == 0 {
+            0
+        } else {
+            self.decode_v_dc(size_class, dc_table, reader)?
+        };
 
         // a fully strict decoder would reject overflow
         *dc_prediction = dc_prediction.wrapping_add(dc_diff);
@@ -439,7 +440,10 @@ impl BitStreamArithmetic {
     }
 
     fn decode_v_dc<T>(
-        &mut self, size_class: usize, dc_table: &mut ArithDCTables, reader: &mut ZReader<T>,
+        &mut self,
+        size_class: usize,
+        dc_table: &mut ArithDCTables,
+        reader: &mut ZReader<T>,
     ) -> Result<i32, DecodeErrors>
     where
         T: ZByteReaderTrait,
@@ -472,8 +476,7 @@ impl BitStreamArithmetic {
                     j += 1;
                     if j >= 15 {
                         return Err(DecodeErrors::ArithmeticDecode(
-                            "Arithmetic decoding of DC coefficient difference overflowed"
-                                .to_string(),
+                            "Arithmetic decoding of DC coefficient difference overflowed".to_string(),
                         ));
                     }
                 }
@@ -500,7 +503,11 @@ impl BitStreamArithmetic {
     }
 
     fn decode_v_ac<T>(
-        &mut self, pos: u8, k_low: bool, ac_table: &mut ArithACTables, reader: &mut ZReader<T>,
+        &mut self,
+        pos: u8,
+        k_low: bool,
+        ac_table: &mut ArithACTables,
+        reader: &mut ZReader<T>,
     ) -> Result<i32, DecodeErrors>
     where
         T: ZByteReaderTrait,
@@ -570,17 +577,17 @@ impl BitStreamArithmetic {
 /// by the borrowing raw-output session.
 #[derive(Clone, Copy)]
 pub(crate) struct ArithBitstreamState {
-    initialized:         bool,
-    a:                   u32,
-    c:                   u32,
-    ct:                  u8,
-    marker:              Option<Marker>,
+    initialized: bool,
+    a: u32,
+    c: u32,
+    ct: u8,
+    marker: Option<Marker>,
     successive_low_mask: i16,
-    spec_start:          u8,
-    spec_end:            u8,
-    overread_by:         usize,
-    seen_eoi:            bool,
-    eob_run:             i32
+    spec_start: u8,
+    spec_end: u8,
+    overread_by: usize,
+    seen_eoi: bool,
+    eob_run: i32,
 }
 
 impl BitStream for BitStreamArithmetic {
@@ -592,9 +599,7 @@ impl BitStream for BitStreamArithmetic {
     type ACEntropyTable = ArithACTables;
 
     #[inline(always)]
-    fn get_dc_table(
-        tables: &mut EntropyTables, dc_pos: usize,
-    ) -> Result<&mut Self::DCEntropyTable, DecodeErrors> {
+    fn get_dc_table(tables: &mut EntropyTables, dc_pos: usize) -> Result<&mut Self::DCEntropyTable, DecodeErrors> {
         tables.dc_arithmetic.get_mut(dc_pos).ok_or_else(|| {
             DecodeErrors::Format(format!(
                 "No arithmetic coding conditioning table for DC component:{dc_pos}"
@@ -603,9 +608,7 @@ impl BitStream for BitStreamArithmetic {
     }
 
     #[inline(always)]
-    fn get_ac_table(
-        tables: &mut EntropyTables, ac_pos: usize,
-    ) -> Result<&mut Self::ACEntropyTable, DecodeErrors> {
+    fn get_ac_table(tables: &mut EntropyTables, ac_pos: usize) -> Result<&mut Self::ACEntropyTable, DecodeErrors> {
         tables.ac_arithmetic.get_mut(ac_pos).ok_or_else(|| {
             DecodeErrors::Format(format!(
                 "No arithmetic coding conditioning table for AC component:{ac_pos}"
@@ -615,7 +618,9 @@ impl BitStream for BitStreamArithmetic {
 
     #[inline(always)]
     fn get_dc_ac_tables(
-        tables: &mut EntropyTables, dc_pos: usize, ac_pos: usize,
+        tables: &mut EntropyTables,
+        dc_pos: usize,
+        ac_pos: usize,
     ) -> Result<(&mut Self::DCEntropyTable, &mut Self::ACEntropyTable), DecodeErrors> {
         Ok((
             tables.dc_arithmetic.get_mut(dc_pos).ok_or_else(|| {
@@ -722,17 +727,17 @@ impl BitStream for BitStreamArithmetic {
     #[inline(always)]
     fn save_state(&self) -> ArithBitstreamState {
         ArithBitstreamState {
-            initialized:         self.initialized,
-            a:                   self.a,
-            c:                   self.c,
-            ct:                  self.ct,
-            marker:              self.marker,
+            initialized: self.initialized,
+            a: self.a,
+            c: self.c,
+            ct: self.ct,
+            marker: self.marker,
             successive_low_mask: self.successive_low_mask,
-            spec_start:          self.spec_start,
-            spec_end:            self.spec_end,
-            overread_by:         self.overread_by,
-            seen_eoi:            self.seen_eoi,
-            eob_run:             self.eob_run
+            spec_start: self.spec_start,
+            spec_end: self.spec_end,
+            overread_by: self.overread_by,
+            seen_eoi: self.seen_eoi,
+            eob_run: self.eob_run,
         }
     }
 
@@ -761,7 +766,9 @@ impl BitStream for BitStreamArithmetic {
         match snapshot {
             crate::bitstream::BitstreamStateSnapshot::Arithmetic(s) => self.restore_state(s),
             crate::bitstream::BitstreamStateSnapshot::None => {}
-            crate::bitstream::BitstreamStateSnapshot::Huffman(_) => unreachable!("Arithmetic stream given Huffman snapshot"),
+            crate::bitstream::BitstreamStateSnapshot::Huffman(_) => {
+                unreachable!("Arithmetic stream given Huffman snapshot")
+            }
         }
     }
 
@@ -797,9 +804,14 @@ impl BitStream for BitStreamArithmetic {
     )]
     #[inline(never)]
     fn decode_mcu_block<T>(
-        &mut self, reader: &mut ZReader<T>, dc_table: &mut ArithDCTables,
-        ac_table: &mut ArithACTables, qt_table: &[i32; DCT_BLOCK], block: &mut [i32; 64],
-        dc_prediction: &mut i32, last_dc_diff: &mut i32,
+        &mut self,
+        reader: &mut ZReader<T>,
+        dc_table: &mut ArithDCTables,
+        ac_table: &mut ArithACTables,
+        qt_table: &[i32; DCT_BLOCK],
+        block: &mut [i32; 64],
+        dc_prediction: &mut i32,
+        last_dc_diff: &mut i32,
     ) -> Result<u16, DecodeErrors>
     where
         T: ZByteReaderTrait,
@@ -847,8 +859,11 @@ impl BitStream for BitStreamArithmetic {
     /// This updates DC prediction but we never dequantize and we never do any Zig-Zag translation
     /// either. Still returns the index of the last component read.
     fn discard_mcu_block<T>(
-        &mut self, reader: &mut ZReader<T>, dc_table: &mut ArithDCTables,
-        ac_table: &mut ArithACTables, last_dc_diff: &mut i32,
+        &mut self,
+        reader: &mut ZReader<T>,
+        dc_table: &mut ArithDCTables,
+        ac_table: &mut ArithACTables,
+        last_dc_diff: &mut i32,
     ) -> Result<u16, DecodeErrors>
     where
         T: ZByteReaderTrait,
@@ -871,8 +886,12 @@ impl BitStream for BitStreamArithmetic {
     #[allow(clippy::cast_possible_truncation)]
     #[inline]
     fn decode_prog_dc_first<T>(
-        &mut self, reader: &mut ZReader<T>, dc_table: &mut ArithDCTables, block: &mut i16,
-        dc_prediction: &mut i32, last_dc_diff: &mut i32,
+        &mut self,
+        reader: &mut ZReader<T>,
+        dc_table: &mut ArithDCTables,
+        block: &mut i16,
+        dc_prediction: &mut i32,
+        last_dc_diff: &mut i32,
     ) -> Result<(), DecodeErrors>
     where
         T: ZByteReaderTrait,
@@ -883,9 +902,7 @@ impl BitStream for BitStreamArithmetic {
     }
 
     #[inline]
-    fn decode_prog_dc_refine<T>(
-        &mut self, reader: &mut ZReader<T>, block: &mut i16,
-    ) -> Result<(), DecodeErrors>
+    fn decode_prog_dc_refine<T>(&mut self, reader: &mut ZReader<T>, block: &mut i16) -> Result<(), DecodeErrors>
     where
         T: ZByteReaderTrait,
     {
@@ -902,7 +919,10 @@ impl BitStream for BitStreamArithmetic {
     }
 
     fn decode_mcu_ac_first<T>(
-        &mut self, reader: &mut ZReader<T>, ac_table: &mut ArithACTables, block: &mut [i16; 64],
+        &mut self,
+        reader: &mut ZReader<T>,
+        ac_table: &mut ArithACTables,
+        block: &mut [i16; 64],
     ) -> Result<bool, DecodeErrors>
     where
         T: ZByteReaderTrait,
@@ -948,7 +968,10 @@ impl BitStream for BitStreamArithmetic {
 
     #[allow(clippy::too_many_lines, clippy::op_ref)]
     fn decode_mcu_ac_refine<T>(
-        &mut self, reader: &mut ZReader<T>, ac_table: &mut ArithACTables, block: &mut [i16; 64],
+        &mut self,
+        reader: &mut ZReader<T>,
+        ac_table: &mut ArithACTables,
+        block: &mut [i16; 64],
     ) -> Result<bool, DecodeErrors>
     where
         T: ZByteReaderTrait,
@@ -985,7 +1008,8 @@ impl BitStream for BitStreamArithmetic {
 
                         if k > self.spec_end {
                             return Err(DecodeErrors::ArithmeticDecode(
-                                "Overrun while refining AC coefficients, did not find value before end of band".to_string()
+                                "Overrun while refining AC coefficients, did not find value before end of band"
+                                    .to_string(),
                             ));
                         }
                     } else {
@@ -1065,14 +1089,12 @@ mod tests {
     fn reference_decode() {
         // Test sequence from K.4.1
         let decode_output: [u8; 32] = [
-            0x00, 0x02, 0x00, 0x51, 0x00, 0x00, 0x00, 0xC0, 0x03, 0x52, 0x87, 0x2A, 0xAA, 0xAA,
-            0xAA, 0xAA, 0x82, 0xC0, 0x20, 0x00, 0xFC, 0xD7, 0x9E, 0xF6, 0x74, 0xEA, 0xAB, 0xF7,
-            0x69, 0x7E, 0xE7, 0x4C,
+            0x00, 0x02, 0x00, 0x51, 0x00, 0x00, 0x00, 0xC0, 0x03, 0x52, 0x87, 0x2A, 0xAA, 0xAA, 0xAA, 0xAA, 0x82, 0xC0,
+            0x20, 0x00, 0xFC, 0xD7, 0x9E, 0xF6, 0x74, 0xEA, 0xAB, 0xF7, 0x69, 0x7E, 0xE7, 0x4C,
         ];
         let compressed: [u8; 32] = [
-            0x65, 0x5B, 0x51, 0x44, 0xF7, 0x96, 0x9D, 0x51, 0x78, 0x55, 0xBF, 0xFF, 0x00, 0xFC,
-            0x51, 0x84, 0xC7, 0xCE, 0xF9, 0x39, 0x00, 0x28, 0x7D, 0x46, 0x70, 0x8E, 0xCB, 0xC0,
-            0xF6, 0xFF, 0xD9, 0x00,
+            0x65, 0x5B, 0x51, 0x44, 0xF7, 0x96, 0x9D, 0x51, 0x78, 0x55, 0xBF, 0xFF, 0x00, 0xFC, 0x51, 0x84, 0xC7, 0xCE,
+            0xF9, 0x39, 0x00, 0x28, 0x7D, 0x46, 0x70, 0x8E, 0xCB, 0xC0, 0xF6, 0xFF, 0xD9, 0x00,
         ];
 
         let input = std::io::Cursor::new(&compressed);
@@ -1087,11 +1109,7 @@ mod tests {
         for i in 0..256 {
             println!(
                 "{} {:x} {:x} {:x} {}",
-                i,
-                STATE_MACHINE[context.qe_index as usize].0,
-                bitstream.a,
-                bitstream.c,
-                bitstream.ct
+                i, STATE_MACHINE[context.qe_index as usize].0, bitstream.a, bitstream.c, bitstream.ct
             );
             let val = bitstream.decode_bit(&mut context, &mut reader).unwrap();
             output[i / 8] |= val << (7 - i % 8);

@@ -32,10 +32,8 @@ fn native_rgb(y: i16, cb: i16, cr: i16) -> (u8, u8, u8) {
     let cr = i32::from(cr - 128);
     (
         clamp(y + cr + ((i32::from(CR_FRAC) * cr + YUV_RND) >> 16)),
-        clamp(
-            y - cr + ((i32::from(C_G_CR_FRAC) * cr + i32::from(C_G_CB_FRAC) * cb + YUV_RND) >> 16)
-        ),
-        clamp(y + 2 * cb + ((i32::from(CB_FRAC) * cb + YUV_RND) >> 16))
+        clamp(y - cr + ((i32::from(C_G_CR_FRAC) * cr + i32::from(C_G_CB_FRAC) * cb + YUV_RND) >> 16)),
+        clamp(y + 2 * cb + ((i32::from(CB_FRAC) * cb + YUV_RND) >> 16)),
     )
 }
 
@@ -45,7 +43,11 @@ fn native_rgb(y: i16, cb: i16, cr: i16) -> (u8, u8, u8) {
 ///
 /// Converts to BGR if const BGRA is true
 pub fn ycbcr_to_rgba_inner_16_scalar<const BGRA: bool>(
-    y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], output: &mut [u8], pos: &mut usize
+    y: &[i16; 16],
+    cb: &[i16; 16],
+    cr: &[i16; 16],
+    output: &mut [u8],
+    pos: &mut usize,
 ) {
     let (_, output_position) = output.split_at_mut(*pos);
 
@@ -55,11 +57,7 @@ pub fn ycbcr_to_rgba_inner_16_scalar<const BGRA: bool>(
         .expect("Slice to small cannot write")
         .try_into()
         .unwrap();
-    for ((&y, (cb, cr)), out) in y
-        .iter()
-        .zip(cb.iter().zip(cr.iter()))
-        .zip(opt.chunks_exact_mut(4))
-    {
+    for ((&y, (cb, cr)), out) in y.iter().zip(cb.iter().zip(cr.iter())).zip(opt.chunks_exact_mut(4)) {
         let (r, g, b) = native_rgb(y, *cb, *cr);
 
         if BGRA {
@@ -83,7 +81,11 @@ pub fn ycbcr_to_rgba_inner_16_scalar<const BGRA: bool>(
 ///
 /// Converts to BGR if const BGRA is true
 pub fn ycbcr_to_rgb_inner_16_scalar<const BGRA: bool>(
-    y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], output: &mut [u8], pos: &mut usize
+    y: &[i16; 16],
+    cb: &[i16; 16],
+    cr: &[i16; 16],
+    output: &mut [u8],
+    pos: &mut usize,
 ) {
     let (_, output_position) = output.split_at_mut(*pos);
 
@@ -94,11 +96,7 @@ pub fn ycbcr_to_rgb_inner_16_scalar<const BGRA: bool>(
         .try_into()
         .unwrap();
 
-    for ((&y, (cb, cr)), out) in y
-        .iter()
-        .zip(cb.iter().zip(cr.iter()))
-        .zip(opt.chunks_exact_mut(3))
-    {
+    for ((&y, (cb, cr)), out) in y.iter().zip(cb.iter().zip(cr.iter())).zip(opt.chunks_exact_mut(3)) {
         let (r, g, b) = native_rgb(y, *cb, *cr);
 
         if BGRA {
@@ -117,10 +115,7 @@ pub fn ycbcr_to_rgb_inner_16_scalar<const BGRA: bool>(
 }
 
 pub fn ycbcr_to_grayscale(y: &[i16], width: usize, padded_width: usize, output: &mut [u8]) {
-    for (y_in, out) in y
-        .chunks_exact(padded_width)
-        .zip(output.chunks_exact_mut(width))
-    {
+    for (y_in, out) in y.chunks_exact(padded_width).zip(output.chunks_exact_mut(width)) {
         for (y, out) in y_in.iter().zip(out.iter_mut()) {
             *out = *y as u8;
         }

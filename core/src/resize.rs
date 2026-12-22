@@ -54,12 +54,12 @@ impl Taps {
     }
 }
 
-/// How many threads for `pixels` of output.
-fn threads_for(pixels: usize) -> usize {
+/// How many threads for `pixels` of output in `rows` rows (`guard::threads`: a row each at the most).
+fn threads_for(pixels: usize, rows: usize) -> usize {
     if pixels < PARALLEL_FROM {
         1
     } else {
-        std::thread::available_parallelism().map_or(1, |n| n.get()).min(8)
+        crate::guard::threads(rows)
     }
 }
 
@@ -69,7 +69,7 @@ fn by_bands<T: Send>(out: &mut [T], row_len: usize, fill: impl Fn(usize, &mut [T
     if rows == 0 {
         return;
     }
-    let per = rows.div_ceil(threads_for(out.len() / 4));
+    let per = rows.div_ceil(threads_for(out.len() / 4, rows));
     let fill = &fill;
     std::thread::scope(|scope| {
         for (n, band) in out.chunks_mut(per * row_len).enumerate() {

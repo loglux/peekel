@@ -231,6 +231,10 @@ impl Props {
             None => 12.0,
         };
         Font {
+            before: 0.0,
+            after: 0.0,
+            letter_spacing: 0.0,
+            word_spacing: 0.0,
             size: points.clamp(1.0, 400.0),
             bold: self.bold.unwrap_or(false),
             italic: self.italic.unwrap_or(false),
@@ -238,6 +242,7 @@ impl Props {
             strike: false,
             colour: self.colour.unwrap_or([0, 0, 0]),
             family: self.family.clone(),
+            named: 0,
         }
     }
 }

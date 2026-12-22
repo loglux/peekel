@@ -381,6 +381,41 @@ mod tests {
         }
     }
 
+    /// A composite font not in the file whose `ToUnicode` is an identity map (the predefined `Identity-H`, or a copy of it under any name)
+    /// says nothing of the letters: the codes are the glyphs' numbers in the font found, the same as with no `ToUnicode` at all. hayro
+    /// read the copy as a map of the letters and drew "1" for "N" (pdf.js's `issue5801.pdf`; `vendor/README.md`). A copy that also names
+    /// letters (`bfchar`) is a map of letters and is used.
+    #[test]
+    #[allow(clippy::expect_used)] // a test that cannot draw its fixture should stop at once
+    fn an_identity_map_as_to_unicode_does_not_choose_the_letters() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pdf/not-embedded-glyph-ids.pdf");
+        let (page, _) = crate::pdf::render_page_scaled(&path, 0, 1.0).expect("the page drawn");
+        // the page is 240 points high, four lines 60 points apart (their baselines 40, 100, 160, 220 from the top)
+        let point = f64::from(page.height()) / 240.0;
+        let ink = |line: usize| -> f64 {
+            let from = ((20.0 + 60.0 * line as f64) * point) as u32;
+            let rows = from..from + (40.0 * point) as u32;
+            let dark: f64 = rows
+                .flat_map(|y| (0..page.width()).map(move |x| (x, y)))
+                .map(|(x, y)| 1.0 - f64::from(page.get_pixel(x, y).0[0]) / 255.0)
+                .sum();
+            dark / (f64::from(page.width()) * point)
+        };
+        // a baseline's place is not a whole pixel, so the edges are smoothed differently: the ink, not the pixels
+        let lines: Vec<f64> = (0..4).map(ink).collect();
+        assert!(lines[1] > 1.0, "the line with no ToUnicode is drawn: {lines:?}");
+        for (i, name) in [(0, "the copy named Identity-H"), (2, "the copy under another name")] {
+            assert!(
+                (lines[i] - lines[1]).abs() < lines[1] * 0.03,
+                "{name} is as no ToUnicode: {lines:?}"
+            );
+        }
+        assert!(
+            (lines[3] - lines[1]).abs() > lines[1] * 0.2,
+            "a copy that names letters is used: {lines:?}"
+        );
+    }
+
     /// What hayro asks the resolver for the fonts not in the file of the first page of the test file `name`, whatever the machine's
     /// fonts are: for each, its PostScript name, `FontName`, and whether monospace, serif, bold, by the name only.
     type Asked = (Option<String>, Option<String>, bool, bool, bool, bool);

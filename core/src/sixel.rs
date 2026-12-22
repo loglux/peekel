@@ -23,7 +23,7 @@ pub fn encode_indexed(index: &[u8], palette: &[u32], width: usize, top: usize, h
     let threads = if width * height < PARALLEL_FROM {
         1
     } else {
-        std::thread::available_parallelism().map_or(1, |n| n.get()).min(8)
+        crate::guard::threads(height)
     };
     encode_on(index, palette, width, top, height, bg, threads)
 }

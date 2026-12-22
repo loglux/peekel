@@ -47,17 +47,21 @@ const HALF_WEIGHTS: [[i32; 8]; 4] = [
     [16384, 20995, 15137, 7373, 0, -4926, -6270, -4176],
     [16384, 8697, -15137, -17799, 0, 11893, 6270, -1730],
     [16384, -8697, -15137, 17799, 0, -11893, 6270, 1730],
-    [16384, -20995, 15137, -7373, 0, 4926, -6270, 4176]
+    [16384, -20995, 15137, -7373, 0, 4926, -6270, 4176],
 ];
 
 const QUARTER_WEIGHTS: [[i32; 8]; 2] = [
     [32768, 29692, 0, -10426, 0, 6967, 0, -5906],
-    [32768, -29692, 0, 10426, 0, -6967, 0, 5906]
+    [32768, -29692, 0, 10426, 0, -6967, 0, 5906],
 ];
 
 fn reduced_idct<const SIDE: usize>(
-    coefficients: &[i32; 64], output: &mut [i16], stride: usize, weights: &[[i32; 8]; SIDE],
-    column_shift: u32, row_shift: u32
+    coefficients: &[i32; 64],
+    output: &mut [i16],
+    stride: usize,
+    weights: &[[i32; 8]; SIDE],
+    column_shift: u32,
+    row_shift: u32,
 ) {
     assert!(stride >= SIDE && output.len() >= (SIDE - 1) * stride + SIDE);
     let mut workspace = [[0_i32; 8]; SIDE];
@@ -65,13 +69,7 @@ fn reduced_idct<const SIDE: usize>(
         for column in 0..8 {
             let mut sum = 0_i32;
             for frequency in 0..8 {
-                sum = wa(
-                    sum,
-                    wm(
-                        coefficients[frequency * 8 + column],
-                        weights[row][frequency]
-                    )
-                );
+                sum = wa(sum, wm(coefficients[frequency * 8 + column], weights[row][frequency]));
             }
             workspace[row][column] = wa(sum, 1 << (column_shift - 1)) >> column_shift;
         }
@@ -80,10 +78,7 @@ fn reduced_idct<const SIDE: usize>(
         for column in 0..SIDE {
             let mut sum = 0_i32;
             for frequency in 0..8 {
-                sum = wa(
-                    sum,
-                    wm(workspace[row][frequency], weights[column][frequency])
-                );
+                sum = wa(sum, wm(workspace[row][frequency], weights[column][frequency]));
             }
             let sample = wa(sum, 1 << (row_shift - 1)) >> row_shift;
             output[row * stride + column] = clamp(wa(sample, 128));
@@ -143,11 +138,7 @@ pub fn idct_scaled_14x14(coefficients: &mut [i32; 64], output: &mut [i16], strid
 }
 
 #[allow(unused_assignments)]
-#[allow(
-    clippy::too_many_lines,
-    clippy::op_ref,
-    clippy::cast_possible_truncation
-)]
+#[allow(clippy::too_many_lines, clippy::op_ref, clippy::cast_possible_truncation)]
 pub fn idct_int(in_vector: &mut [i32; 64], out_vector: &mut [i16], stride: usize) {
     let mut pos = 0;
     let mut i = 0;
@@ -262,11 +253,7 @@ pub fn idct_int(in_vector: &mut [i32; 64], out_vector: &mut [i16], stride: usize
         // to prevent some bad images from crashing
         let mut tmp = [0; 8];
 
-        let out: &mut [i16; 8] = out_vector
-            .get_mut(pos..pos + 8)
-            .unwrap_or(&mut tmp)
-            .try_into()
-            .unwrap();
+        let out: &mut [i16; 8] = out_vector.get_mut(pos..pos + 8).unwrap_or(&mut tmp).try_into().unwrap();
 
         out[0] = clamp(wa(x0, t3) >> OUTPUT_SHIFT);
         out[1] = clamp(wa(x1, t2) >> OUTPUT_SHIFT);
@@ -369,11 +356,7 @@ pub fn idct4x4(in_vector: &mut [i32; 64], out_vector: &mut [i16], stride: usize)
         // to prevent some bad images from crashing
         let mut tmp = [0; 8];
 
-        let out: &mut [i16; 8] = out_vector
-            .get_mut(pos..pos + 8)
-            .unwrap_or(&mut tmp)
-            .try_into()
-            .unwrap();
+        let out: &mut [i16; 8] = out_vector.get_mut(pos..pos + 8).unwrap_or(&mut tmp).try_into().unwrap();
 
         out.copy_from_slice(&[
             clamp(wa(x0, t3) >> OUTPUT_SHIFT),
@@ -383,7 +366,7 @@ pub fn idct4x4(in_vector: &mut [i32; 64], out_vector: &mut [i16], stride: usize)
             clamp(ws(x3, t0) >> OUTPUT_SHIFT),
             clamp(ws(x2, t1) >> OUTPUT_SHIFT),
             clamp(ws(x1, t2) >> OUTPUT_SHIFT),
-            clamp(ws(x0, t3) >> OUTPUT_SHIFT)
+            clamp(ws(x0, t3) >> OUTPUT_SHIFT),
         ]);
 
         pos += stride;

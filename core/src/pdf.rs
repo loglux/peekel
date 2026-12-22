@@ -23,7 +23,7 @@ use hayro::{RenderCache, RenderSettings, render_into};
 use image::RgbaImage;
 
 use crate::decode::DecodeError;
-use crate::guard::{STACK, has_extension, unreadable};
+use crate::guard::{has_extension, unreadable};
 
 /// A bigger file is refused before it is parsed (256 MB until 28 November 2026; books of scans of 250 to 470 MB did not open).
 /// Read whole, a PDF takes its size in memory while it is kept; a program on a device with little memory gives its bytes mapped
@@ -188,24 +188,21 @@ impl Drawer {
         let (jobs, receive) = mpsc::channel::<Job>();
         let pending = Arc::new(AtomicUsize::new(0));
         let done = Arc::clone(&pending);
-        std::thread::Builder::new()
-            .name("pdf pages".to_string())
-            .stack_size(STACK)
-            .spawn(move || {
-                let pdf: &Pdf = &pdf;
-                let mut cache = RenderCache::new();
-                let mut drawn = 0;
-                // a panic of a job ends the thread; its caller sees the channel of its answer closed
-                while let Ok(job) = receive.recv() {
-                    if drawn == CACHE_PAGES {
-                        cache = RenderCache::new();
-                        drawn = 0;
-                    }
-                    job(pdf, &cache, &done);
-                    drawn += 1;
+        crate::guard::spawn_large("pdf pages", move || {
+            let pdf: &Pdf = &pdf;
+            let mut cache = RenderCache::new();
+            let mut drawn = 0;
+            // a panic of a job ends the thread; its caller sees the channel of its answer closed
+            while let Ok(job) = receive.recv() {
+                if drawn == CACHE_PAGES {
+                    cache = RenderCache::new();
+                    drawn = 0;
                 }
-            })
-            .map_err(unreadable)?;
+                job(pdf, &cache, &done);
+                drawn += 1;
+            }
+        })
+        .map_err(unreadable)?;
         Ok(Self { jobs, pending })
     }
 }
@@ -379,14 +376,11 @@ pub(crate) fn on_thread<T: Send + 'static>(
     job: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, DecodeError> {
     let (send, receive) = mpsc::channel();
-    std::thread::Builder::new()
-        .name("pdf".to_string())
-        .stack_size(STACK)
-        .spawn(move || {
-            // a panic ends the thread before it sends: the caller then sees a closed channel
-            let _ = send.send(job());
-        })
-        .map_err(unreadable)?;
+    crate::guard::spawn_large("pdf", move || {
+        // a panic ends the thread before it sends: the caller then sees a closed channel
+        let _ = send.send(job());
+    })
+    .map_err(unreadable)?;
     match receive.recv_timeout(timeout) {
         Ok(result) => Ok(result),
         Err(mpsc::RecvTimeoutError::Timeout) => Err(unreadable("the PDF took too long")),

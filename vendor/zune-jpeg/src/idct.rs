@@ -65,7 +65,7 @@ pub fn choose_idct_func(options: &DecoderOptions) -> IDCTPtr {
             debug!("Using vector integer IDCT");
             return |a: &mut [i32; 64], b: &mut [i16], c: usize| {
                 // SAFETY: `options.use_avx2()` only returns true if avx2 is supported.
-                unsafe { avx2::idct_avx2(a,b,c) }
+                unsafe { avx2::idct_avx2(a, b, c) }
             };
         }
     }
@@ -76,7 +76,7 @@ pub fn choose_idct_func(options: &DecoderOptions) -> IDCTPtr {
             debug!("Using vector integer IDCT");
             return |a: &mut [i32; 64], b: &mut [i16], c: usize| {
                 // SAFETY: `options.use_neon()` only returns true if neon is supported.
-                unsafe { neon::idct_neon(a,b,c) }
+                unsafe { neon::idct_neon(a, b, c) }
             };
         }
     }
@@ -99,7 +99,7 @@ pub fn choose_idct_4x4_func(_options: &DecoderOptions) -> IDCTPtr {
             debug!("Using vector integer IDCT");
             return |a: &mut [i32; 64], b: &mut [i16], c: usize| {
                 // SAFETY: `options.use_avx2()` only returns true if avx2 is supported.
-                unsafe { avx2::idct_avx2_4x4(a,b,c) }
+                unsafe { avx2::idct_avx2_4x4(a, b, c) }
             };
         }
     }
@@ -123,7 +123,7 @@ mod tests {
         let cases: [(usize, IDCTPtr, &[i16]); 3] = [
             (4, scalar::idct_scaled_4x4, &half),
             (2, scalar::idct_scaled_2x2, &quarter),
-            (1, scalar::idct_scaled_1x1, core::slice::from_ref(&eighth))
+            (1, scalar::idct_scaled_1x1, core::slice::from_ref(&eighth)),
         ];
         for (side, transform, expected) in cases {
             let mut coefficients = input;
@@ -133,7 +133,11 @@ mod tests {
             for (index, sample) in output.into_iter().enumerate() {
                 let row = index / STRIDE;
                 let column = index % STRIDE;
-                let value = if column < side { expected[row * side + column] } else { -1 };
+                let value = if column < side {
+                    expected[row * side + column]
+                } else {
+                    -1
+                };
                 assert_eq!(sample, value, "scale 1/{}, position {index}", 8 / side);
             }
         }
@@ -150,10 +154,10 @@ mod tests {
         check_scaled_idct(
             input,
             [
-                122, 116, 112, 114, 115, 84, 157, 132, 115, 124, 126, 112, 122, 129, 123, 138
+                122, 116, 112, 114, 115, 84, 157, 132, 115, 124, 126, 112, 122, 129, 123, 138,
             ],
             [109, 129, 123, 125],
-            121
+            121,
         );
         input.fill(0);
         input[0] = 700;
@@ -163,10 +167,10 @@ mod tests {
         check_scaled_idct(
             input,
             [
-                255, 215, 88, 0, 255, 242, 135, 60, 255, 255, 203, 147, 255, 255, 250, 208
+                255, 215, 88, 0, 255, 242, 135, 60, 255, 255, 203, 147, 255, 255, 250, 208,
             ],
             [255, 70, 255, 202],
-            216
+            216,
         );
     }
 
@@ -182,10 +186,10 @@ mod tests {
         check_scaled_idct(
             input,
             [
-                130, 142, 114, 126, 130, 142, 114, 126, 130, 142, 114, 126, 130, 142, 114, 126
+                130, 142, 114, 126, 130, 142, 114, 126, 130, 142, 114, 126, 130, 142, 114, 126,
             ],
             [136, 120, 136, 120],
-            128
+            128,
         );
         input.fill(0);
         input[8] = -101;
@@ -194,10 +198,10 @@ mod tests {
         check_scaled_idct(
             input,
             [
-                115, 115, 115, 115, 117, 117, 117, 117, 139, 139, 139, 139, 141, 141, 141, 141
+                115, 115, 115, 115, 117, 117, 117, 117, 139, 139, 139, 139, 141, 141, 141, 141,
             ],
             [116, 116, 140, 140],
-            128
+            128,
         );
     }
 
@@ -218,10 +222,7 @@ mod tests {
         ];
         if reduced {
             functions.push(("scalar 4x4", scalar::idct4x4));
-            functions.push((
-                "native 4x4",
-                choose_idct_4x4_func(&DecoderOptions::new_fast())
-            ));
+            functions.push(("native 4x4", choose_idct_4x4_func(&DecoderOptions::new_fast())));
         }
         if input[1..].iter().all(|&coefficient| coefficient == 0) {
             functions.push(("DC only", idct_int_1x1));
@@ -422,12 +423,7 @@ mod tests {
             choose_idct_func(&DecoderOptions::new_fast()),
             choose_idct_4x4_func(&DecoderOptions::new_fast()),
         ];
-        let dct_names = vec![
-            "safe idct",
-            "safe idct 4x4",
-            "fast idct",
-            "fast idct 4x4",
-        ];
+        let dct_names = vec!["safe idct", "safe idct 4x4", "fast idct", "fast idct 4x4"];
 
         let mut color = vec![];
 

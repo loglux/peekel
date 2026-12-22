@@ -54,21 +54,13 @@ macro_rules! permute_store {
 
         // store first vector
         _mm_storeu_si128(
-            ($out)
-                .get_mut($index..$index + 8)
-                .unwrap()
-                .as_mut_ptr()
-                .cast(),
+            ($out).get_mut($index..$index + 8).unwrap().as_mut_ptr().cast(),
             _mm256_extractf128_si256::<0>(c),
         );
         $index += $stride;
         // second vector
         _mm_storeu_si128(
-            ($out)
-                .get_mut($index..$index + 8)
-                .unwrap()
-                .as_mut_ptr()
-                .cast(),
+            ($out).get_mut($index..$index + 8).unwrap().as_mut_ptr().cast(),
             _mm256_extractf128_si256::<1>(c),
         );
         $index += $stride;
@@ -134,11 +126,7 @@ pub unsafe fn idct_avx2(in_vector: &mut [i32; 64], out_vector: &mut [i16], strid
             ($pos:tt,$value:tt) => {
                 // store
                 _mm_storeu_si128(
-                    out_vector
-                        .get_mut($pos..$pos + 8)
-                        .unwrap()
-                        .as_mut_ptr()
-                        .cast(),
+                    out_vector.get_mut($pos..$pos + 8).unwrap().as_mut_ptr().cast(),
                     $value,
                 );
                 $pos += stride;
@@ -242,7 +230,6 @@ pub unsafe fn idct_avx2(in_vector: &mut [i32; 64], out_vector: &mut [i16], strid
     permute_store!((row4.mm256), (row5.mm256), pos, out_vector, stride);
     permute_store!((row6.mm256), (row7.mm256), pos, out_vector, stride);
 }
-
 
 #[target_feature(enable = "avx2")]
 #[allow(

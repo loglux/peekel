@@ -27,10 +27,16 @@ struct Entry {
     offset: usize,
 }
 
-/// The entries of a ZIP held in memory.
+/// The entries of a ZIP held in memory, or of one on disk read entry by entry where they lie (`Archive::open`).
 pub struct Archive<'a> {
-    data: &'a [u8],
+    data: Data<'a>,
     entries: Vec<Entry>,
+}
+
+enum Data<'a> {
+    Memory(&'a [u8]),
+    /// The file and its length; an entry is read when it is asked for, never the whole file.
+    Disk(std::sync::Mutex<(std::fs::File, u64)>),
 }
 
 impl std::fmt::Debug for Archive<'_> {
@@ -50,7 +56,10 @@ impl<'a> Archive<'a> {
     pub fn new(data: &'a [u8]) -> Result<Self, DecodeError> {
         let (count, _, at) = end_record(data)?;
         let entries = directory(data, 0, count, at)?;
-        Ok(Self { data, entries })
+        Ok(Self {
+            data: Data::Memory(data),
+            entries,
+        })
     }
 
     /// Whether there is an entry of this name (capitals do not matter).
@@ -78,7 +87,65 @@ impl<'a> Archive<'a> {
     /// The unpacked content of the entry `name`, at most `limit` bytes (more is `TooLarge`).
     pub fn read(&self, name: &str, limit: usize) -> Result<Vec<u8>, DecodeError> {
         let entry = find(&self.entries, name).ok_or_else(|| missing(name))?;
-        unpack(entry, self.data.get(entry.offset..).unwrap_or_default(), limit)
+        match &self.data {
+            Data::Memory(data) => unpack(entry, data.get(entry.offset..).unwrap_or_default(), limit),
+            Data::Disk(file) => {
+                let mut file = file.lock().map_err(|_| bad("a reading failed before"))?;
+                let (file, len) = &mut *file;
+                read_entry(file, *len, entry, limit)
+            }
+        }
+    }
+
+    /// The first `limit` bytes (or fewer) of the entry `name` unpacked, unpacking no more than they need (the header of a picture).
+    pub fn head(&self, name: &str, limit: usize) -> Result<Vec<u8>, DecodeError> {
+        let entry = find(&self.entries, name).ok_or_else(|| missing(name))?;
+        match &self.data {
+            Data::Memory(data) => {
+                let local = data.get(entry.offset..).unwrap_or_default();
+                if !local.starts_with(b"PK\x03\x04") {
+                    return Err(bad("a local header is damaged"));
+                }
+                let name_len = le_u16(local, 26).ok_or_else(|| bad("cut"))? as usize;
+                let extra_len = le_u16(local, 28).ok_or_else(|| bad("cut"))? as usize;
+                let start = 30 + name_len + extra_len;
+                let end = usize::try_from(entry.compressed).map_err(|_| bad("a size is absurd"))?;
+                let packed = local.get(start..start.saturating_add(end)).ok_or_else(|| bad("cut"))?;
+                head_of(entry.method, packed, limit)
+            }
+            Data::Disk(file) => {
+                use std::io::{Seek, SeekFrom};
+                let mut file = file.lock().map_err(|_| bad("a reading failed before"))?;
+                let (file, len) = &mut *file;
+                let (method, start, packed) = local(file, *len, entry)?;
+                file.seek(SeekFrom::Start(start)).map_err(crate::guard::unreadable)?;
+                head_of(method, std::io::BufReader::new(file.take(packed)), limit)
+            }
+        }
+    }
+}
+
+/// The first `limit` bytes of the packed data `source` unpacked by `method`.
+fn head_of(method: u16, source: impl Read, limit: usize) -> Result<Vec<u8>, DecodeError> {
+    let mut out = Vec::new();
+    match method {
+        0 => source.take(limit as u64).read_to_end(&mut out),
+        8 => DeflateDecoder::new(source).take(limit as u64).read_to_end(&mut out),
+        _ => return Err(bad("a method of packing is not read")),
+    }
+    .map_err(|_| bad("an entry is damaged"))?;
+    Ok(out)
+}
+
+impl Archive<'static> {
+    /// The list of entries of the ZIP at `path`, read from its end; its entries are read from the file when asked for
+    /// (`OnDisk`'s way), with the same limits as in memory, so that a large book is never held whole.
+    pub fn open(path: &std::path::Path) -> Result<Self, DecodeError> {
+        let (file, len, entries) = open_directory(path)?;
+        Ok(Self {
+            data: Data::Disk(std::sync::Mutex::new((file, len))),
+            entries,
+        })
     }
 }
 
@@ -97,16 +164,7 @@ const MAX_DIRECTORY: u32 = 16 * 1024 * 1024;
 impl OnDisk {
     /// Reads the list of entries of the ZIP at `path` from its end.
     pub fn open(path: &std::path::Path) -> Result<Self, DecodeError> {
-        let mut file = std::fs::File::open(path).map_err(crate::guard::unreadable)?;
-        let len = file.metadata().map_err(crate::guard::unreadable)?.len();
-        let from = len.saturating_sub(22 + 65_535);
-        let tail = read_at(&mut file, from, (len - from) as usize)?;
-        let (count, size, at) = end_record(&tail)?;
-        if size > MAX_DIRECTORY {
-            return Err(bad("the directory is too long"));
-        }
-        let held = read_at(&mut file, u64::from(at), size as usize)?;
-        let entries = directory(&held, at as usize, count, at)?;
+        let (file, len, entries) = open_directory(path)?;
         Ok(Self { file, len, entries })
     }
 
@@ -117,13 +175,8 @@ impl OnDisk {
 
     /// The unpacked content of the entry `name`, at most `limit` bytes (more is `TooLarge`).
     pub fn read(&mut self, name: &str, limit: usize) -> Result<Vec<u8>, DecodeError> {
-        let (method, start, packed) = self.local(name)?;
-        // a packed entry longer than the limit allows at the best packing of deflate (about 1 : 1032) is not read
-        if packed > (limit as u64).saturating_mul(1032).max(1024) {
-            return Err(DecodeError::TooLarge);
-        }
-        let data = read_at(&mut self.file, start, packed as usize)?;
-        unpack_data(method, &data, packed, limit)
+        let entry = find(&self.entries, name).ok_or_else(|| missing(name))?;
+        read_entry(&mut self.file, self.len, entry, limit)
     }
 
     /// The first `limit` bytes (or fewer) of the entry `name` unpacked, reading no more of the packed entry than they need.
@@ -147,19 +200,67 @@ impl OnDisk {
     /// The method of the entry `name`, where its packed data begin in the file, and how long they are.
     fn local(&mut self, name: &str) -> Result<(u16, u64, u64), DecodeError> {
         let entry = find(&self.entries, name).ok_or_else(|| missing(name))?;
-        let (method, at, packed) = (entry.method, entry.offset as u64, entry.compressed);
-        let header = read_at(&mut self.file, at, 30)?;
-        if !header.starts_with(b"PK\x03\x04") {
-            return Err(bad("a local header is damaged"));
-        }
-        let name_len = u64::from(le_u16(&header, 26).ok_or_else(|| bad("cut"))?);
-        let extra_len = u64::from(le_u16(&header, 28).ok_or_else(|| bad("cut"))?);
-        let start = at + 30 + name_len + extra_len;
-        if start.saturating_add(packed) > self.len {
-            return Err(bad("cut"));
-        }
-        Ok((method, start, packed))
+        local(&mut self.file, self.len, entry)
     }
+}
+
+/// The file at `path`, its length and the entries of its directory, read from its end.
+fn open_directory(path: &std::path::Path) -> Result<(std::fs::File, u64, Vec<Entry>), DecodeError> {
+    let mut file = std::fs::File::open(path).map_err(crate::guard::unreadable)?;
+    let len = file.metadata().map_err(crate::guard::unreadable)?.len();
+    let from = len.saturating_sub(22 + 65_535);
+    let tail = read_at(&mut file, from, (len - from) as usize)?;
+    let (count, size, at) = end_record(&tail)?;
+    if size > MAX_DIRECTORY {
+        return Err(bad("the directory is too long"));
+    }
+    let held = read_at(&mut file, u64::from(at), size as usize)?;
+    let entries = directory(&held, at as usize, count, at)?;
+    Ok((file, len, entries))
+}
+
+/// The method of `entry` of the ZIP `file` (`len` bytes), where its packed data begin in the file, and how long they are.
+fn local(file: &mut std::fs::File, len: u64, entry: &Entry) -> Result<(u16, u64, u64), DecodeError> {
+    let (method, at, packed) = (entry.method, entry.offset as u64, entry.compressed);
+    let header = read_at(file, at, 30)?;
+    if !header.starts_with(b"PK\x03\x04") {
+        return Err(bad("a local header is damaged"));
+    }
+    let name_len = u64::from(le_u16(&header, 26).ok_or_else(|| bad("cut"))?);
+    let extra_len = u64::from(le_u16(&header, 28).ok_or_else(|| bad("cut"))?);
+    let start = at + 30 + name_len + extra_len;
+    if start.saturating_add(packed) > len {
+        return Err(bad("cut"));
+    }
+    Ok((method, start, packed))
+}
+
+/// The unpacked content of `entry` of the ZIP `file` (`len` bytes), at most `limit` bytes (more is `TooLarge`), unpacked as it is
+/// read from where it lies (its packed data are not held).
+fn read_entry(file: &mut std::fs::File, len: u64, entry: &Entry, limit: usize) -> Result<Vec<u8>, DecodeError> {
+    use std::io::{Seek, SeekFrom};
+    let (method, start, packed) = local(file, len, entry)?;
+    // a packed entry longer than the limit allows at the best packing of deflate (about 1 : 1032), or a stored one longer than the
+    // limit, is not read
+    if packed > (limit as u64).saturating_mul(1032).max(1024) || (method == 0 && packed > limit as u64) {
+        return Err(DecodeError::TooLarge);
+    }
+    file.seek(SeekFrom::Start(start)).map_err(crate::guard::unreadable)?;
+    let source = std::io::BufReader::new(file.take(packed));
+    let mut out = Vec::new();
+    match method {
+        0 => source.take(packed).read_to_end(&mut out),
+        8 => DeflateDecoder::new(source).take(limit as u64 + 1).read_to_end(&mut out),
+        _ => return Err(bad("a method of packing is not read")),
+    }
+    .map_err(|_| bad("an entry is damaged"))?;
+    if out.len() > limit {
+        return Err(DecodeError::TooLarge);
+    }
+    if method == 0 && out.len() as u64 != packed {
+        return Err(bad("cut"));
+    }
+    Ok(out)
 }
 
 /// `n` bytes of `file` from `at` (fewer at its end).
@@ -363,6 +464,42 @@ pub(crate) mod tests {
             Archive::new(&stored).expect("reads").read("s", 1000),
             Err(DecodeError::TooLarge)
         ));
+    }
+
+    #[test]
+    fn an_archive_opened_on_disk_reads_its_entries_as_in_memory_within_the_same_limits() {
+        let dir = std::env::temp_dir().join(format!("peekel-archive-disk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temp folder");
+        let big = vec![b' '; 5_000_000];
+        let data = zip(&[
+            ("a.txt", b"stored", false),
+            ("dir/b.xml", b"<x>deflated deflated deflated</x>", true),
+            ("big.xml", &big, true),
+            ("s", &big, false),
+        ]);
+        let path = dir.join("book.zip");
+        std::fs::write(&path, &data).expect("written");
+        let archive = Archive::open(&path).expect("reads");
+        assert_eq!(archive.read("a.txt", 100).expect("a"), b"stored");
+        assert_eq!(
+            archive.read("DIR/B.XML", 100).expect("b"),
+            b"<x>deflated deflated deflated</x>"
+        );
+        assert!(archive.contains("dir/b.xml") && !archive.contains("c"));
+        assert!(archive.read("c", 10).is_err());
+        // a bomb and a stored entry past the limit are refused, the bomb unpacked no further than the limit
+        assert!(matches!(archive.read("big.xml", 1_000_000), Err(DecodeError::TooLarge)));
+        assert_eq!(archive.read("big.xml", 6_000_000).expect("within").len(), 5_000_000);
+        assert!(matches!(archive.read("s", 1000), Err(DecodeError::TooLarge)));
+        // cut short on disk: errors, not panics
+        for cut in [10, data.len() / 2, data.len() - 30] {
+            std::fs::write(&path, &data[..cut]).expect("written");
+            if let Ok(archive) = Archive::open(&path) {
+                let _ = archive.read("a.txt", 100);
+                let _ = archive.read("big.xml", 6_000_000);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

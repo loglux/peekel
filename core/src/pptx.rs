@@ -723,6 +723,10 @@ impl Ctx<'_> {
                 let mut merged = base.clone();
                 merged.over(run_level);
                 Font {
+                    before: 0.0,
+                    after: 0.0,
+                    letter_spacing: 0.0,
+                    word_spacing: 0.0,
                     size: (merged.size.unwrap_or(18.0) * scale).clamp(1.0, 400.0),
                     bold: merged.bold.unwrap_or(false),
                     italic: merged.italic.unwrap_or(false),
@@ -730,6 +734,7 @@ impl Ctx<'_> {
                     strike: false,
                     colour: merged.colour.unwrap_or([0, 0, 0]),
                     family: merged.family.clone(),
+                    named: 0,
                 }
             };
             let mut runs: Vec<(String, Font)> = Vec::new();

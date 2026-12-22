@@ -65,8 +65,7 @@ macro_rules! decode_huff {
 
         ($symbol) &= (1 << HUFF_LOOKAHEAD) - 1;
 
-        if code_length > i32::from(HUFF_LOOKAHEAD)
-        {
+        if code_length > i32::from(HUFF_LOOKAHEAD) {
             // if the symbol cannot be resolved in the first HUFF_LOOKAHEAD bits,
             // we know it lies somewhere between HUFF_LOOKAHEAD and 16 bits since jpeg imposes 16 bit
             // limit, we can therefore look 16 bits ahead and try to resolve the symbol
@@ -75,31 +74,31 @@ macro_rules! decode_huff {
             // (Credits to Sean T. Barrett stb library for this optimization)
             // maxcode is pre-shifted 16 bytes long so that it has (16-code_length)
             // zeroes at the end hence we do not need to shift in the inner loop.
-            while code_length < 17{
-                if $symbol < $table.maxcode[code_length as usize]  {
+            while code_length < 17 {
+                if $symbol < $table.maxcode[code_length as usize] {
                     break;
                 }
                 code_length += 1;
             }
 
-            if code_length == 17{
+            if code_length == 17 {
                 // symbol could not be decoded.
                 //
                 // We may think, lets fake zeroes, noo
                 // panic, because Huffman codes are sensitive, probably everything
                 // after this will be corrupt, so no need to continue.
                 // panic!("Bad Huffman code length");
-                return Err(DecodeErrors::FormatStatic("Bad Huffman Code Corrupt JPEG"))
+                return Err(DecodeErrors::FormatStatic("Bad Huffman Code Corrupt JPEG"));
             }
 
-            $symbol >>= (16-code_length);
-            ($symbol) = i32::from(
-                ($table).values
-                    [(($symbol + ($table).offset[code_length as usize]) & 0xFF) as usize],
-            );
+            $symbol >>= (16 - code_length);
+            ($symbol) = i32::from(($table).values[(($symbol + ($table).offset[code_length as usize]) & 0xFF) as usize]);
         }
-        if code_length> i32::from(($stream).bits_left){
-            return Err(DecodeErrors::Format(format!("Code length {code_length}  more than bits left {}",($stream).bits_left)))
+        if code_length > i32::from(($stream).bits_left) {
+            return Err(DecodeErrors::Format(format!(
+                "Code length {code_length}  more than bits left {}",
+                ($stream).bits_left
+            )));
         }
         // drop bits read
         ($stream).drop_bits(code_length as u8);
@@ -113,18 +112,18 @@ macro_rules! decode_huff {
 /// entropy data.
 #[derive(Clone, Copy)]
 pub(crate) struct HuffmanBitstreamState {
-    pub(crate) buffer:                  u64,
-    pub(crate) aligned_buffer:          u64,
-    pub(crate) bits_left:               u8,
-    pub(crate) marker:                  Option<Marker>,
-    pub(crate) marker_bits:             Option<u8>,
+    pub(crate) buffer: u64,
+    pub(crate) aligned_buffer: u64,
+    pub(crate) bits_left: u8,
+    pub(crate) marker: Option<Marker>,
+    pub(crate) marker_bits: Option<u8>,
     pub(crate) marker_padding_consumed: bool,
-    pub(crate) overread_by:             usize,
-    pub(crate) zeros_past_end:          usize,
-    pub(crate) exhausted:               bool,
-    pub(crate) stuffed_past_end:        bool,
-    pub(crate) seen_eoi:                bool,
-    pub(crate) eob_run:                 i32
+    pub(crate) overread_by: usize,
+    pub(crate) zeros_past_end: usize,
+    pub(crate) exhausted: bool,
+    pub(crate) stuffed_past_end: bool,
+    pub(crate) seen_eoi: bool,
+    pub(crate) eob_run: i32,
 }
 
 /// Type-erased bitstream state snapshot stored in `ScanCheckpoint`.
@@ -138,7 +137,7 @@ pub(crate) enum BitstreamStateSnapshot {
     Arithmetic(crate::bitstream_arith::ArithBitstreamState),
     /// No bitstream state (checkpoint at scan start / RST boundary where
     /// the bitstream is freshly reset).
-    None
+    None,
 }
 
 /// A common `BitStream` interface abstracting both Huffman and Arithmetic bitstream decoding
@@ -156,14 +155,12 @@ pub(crate) trait BitStream {
     /// Strict mode: reject malformed entropy data that lenient decoding recovers from.
     fn set_strict(&mut self, _strict: bool) {}
 
-    fn get_dc_table(
-        tables: &mut EntropyTables, dc_pos: usize
-    ) -> Result<&mut Self::DCEntropyTable, DecodeErrors>;
-    fn get_ac_table(
-        tables: &mut EntropyTables, ac_pos: usize
-    ) -> Result<&mut Self::ACEntropyTable, DecodeErrors>;
+    fn get_dc_table(tables: &mut EntropyTables, dc_pos: usize) -> Result<&mut Self::DCEntropyTable, DecodeErrors>;
+    fn get_ac_table(tables: &mut EntropyTables, ac_pos: usize) -> Result<&mut Self::ACEntropyTable, DecodeErrors>;
     fn get_dc_ac_tables(
-        tables: &mut EntropyTables, dc_pos: usize, ac_pos: usize
+        tables: &mut EntropyTables,
+        dc_pos: usize,
+        ac_pos: usize,
     ) -> Result<(&mut Self::DCEntropyTable, &mut Self::ACEntropyTable), DecodeErrors>;
 
     fn reset_arith_tables(tables: &mut EntropyTables);
@@ -174,42 +171,57 @@ pub(crate) trait BitStream {
 
     #[allow(clippy::too_many_arguments)]
     fn decode_mcu_block<T>(
-        &mut self, reader: &mut ZReader<T>, dc_table: &mut Self::DCEntropyTable,
-        ac_table: &mut Self::ACEntropyTable, qt_table: &[i32; DCT_BLOCK], block: &mut [i32; 64],
-        dc_prediction: &mut i32, last_dc_diff: &mut i32
+        &mut self,
+        reader: &mut ZReader<T>,
+        dc_table: &mut Self::DCEntropyTable,
+        ac_table: &mut Self::ACEntropyTable,
+        qt_table: &[i32; DCT_BLOCK],
+        block: &mut [i32; 64],
+        dc_prediction: &mut i32,
+        last_dc_diff: &mut i32,
     ) -> Result<u16, DecodeErrors>
     where
         T: ZByteReaderTrait;
 
     fn discard_mcu_block<T>(
-        &mut self, reader: &mut ZReader<T>, dc_table: &mut Self::DCEntropyTable,
-        ac_table: &mut Self::ACEntropyTable, last_dc_diff: &mut i32
+        &mut self,
+        reader: &mut ZReader<T>,
+        dc_table: &mut Self::DCEntropyTable,
+        ac_table: &mut Self::ACEntropyTable,
+        last_dc_diff: &mut i32,
     ) -> Result<u16, DecodeErrors>
     where
         T: ZByteReaderTrait;
 
     fn decode_prog_dc_first<T>(
-        &mut self, reader: &mut ZReader<T>, dc_table: &mut Self::DCEntropyTable, block: &mut i16,
-        dc_prediction: &mut i32, last_dc_diff: &mut i32
+        &mut self,
+        reader: &mut ZReader<T>,
+        dc_table: &mut Self::DCEntropyTable,
+        block: &mut i16,
+        dc_prediction: &mut i32,
+        last_dc_diff: &mut i32,
     ) -> Result<(), DecodeErrors>
     where
         T: ZByteReaderTrait;
 
-    fn decode_prog_dc_refine<T>(
-        &mut self, reader: &mut ZReader<T>, block: &mut i16
-    ) -> Result<(), DecodeErrors>
+    fn decode_prog_dc_refine<T>(&mut self, reader: &mut ZReader<T>, block: &mut i16) -> Result<(), DecodeErrors>
     where
         T: ZByteReaderTrait;
 
     fn decode_mcu_ac_first<T>(
-        &mut self, reader: &mut ZReader<T>, ac_table: &mut Self::ACEntropyTable,
-        block: &mut [i16; 64]
+        &mut self,
+        reader: &mut ZReader<T>,
+        ac_table: &mut Self::ACEntropyTable,
+        block: &mut [i16; 64],
     ) -> Result<bool, DecodeErrors>
     where
         T: ZByteReaderTrait;
 
     fn decode_mcu_ac_refine<T>(
-        &mut self, reader: &mut ZReader<T>, table: &mut Self::ACEntropyTable, block: &mut [i16; 64]
+        &mut self,
+        reader: &mut ZReader<T>,
+        table: &mut Self::ACEntropyTable,
+        block: &mut [i16; 64],
     ) -> Result<bool, DecodeErrors>
     where
         T: ZByteReaderTrait;
@@ -329,7 +341,7 @@ impl BitStreamHuffman {
         }
         if self.strict {
             return Err(DecodeErrors::FormatStatic(
-                "AC coefficient run past the end of the block"
+                "AC coefficient run past the end of the block",
             ));
         }
         Ok(63)
@@ -384,22 +396,20 @@ impl BitStreamHuffman {
         }
     }
 
-
     /// Decode the DC coefficient in a MCU block.
     ///
     /// The decoded coefficient is written to `dc_prediction`
     ///
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::unwrap_used
-    )]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::unwrap_used)]
     #[inline(always)]
     fn decode_dc<T>(
-        &mut self, reader: &mut ZReader<T>, dc_table: &HuffmanTable, dc_prediction: &mut i32
+        &mut self,
+        reader: &mut ZReader<T>,
+        dc_table: &HuffmanTable,
+        dc_prediction: &mut i32,
     ) -> Result<bool, DecodeErrors>
     where
-    T: ZByteReaderTrait
+        T: ZByteReaderTrait,
     {
         let (mut symbol, r);
 
@@ -424,11 +434,9 @@ impl BitStreamHuffman {
 
     /// Like `decode_dc` but we do not need the result of the component, we only want to remove it
     /// from the bitstream of the MCU.
-    fn discard_dc<T>(
-        &mut self, reader: &mut ZReader<T>, dc_table: &HuffmanTable
-    ) -> Result<bool, DecodeErrors>
+    fn discard_dc<T>(&mut self, reader: &mut ZReader<T>, dc_table: &HuffmanTable) -> Result<bool, DecodeErrors>
     where
-    T: ZByteReaderTrait
+        T: ZByteReaderTrait,
     {
         let mut symbol;
 
@@ -455,73 +463,47 @@ impl BitStream for BitStreamHuffman {
     type ACEntropyTable = HuffmanTable;
 
     #[inline(always)]
-    fn get_dc_table(
-        tables: &mut EntropyTables, dc_pos: usize
-    ) -> Result<&mut Self::DCEntropyTable, DecodeErrors> {
+    fn get_dc_table(tables: &mut EntropyTables, dc_pos: usize) -> Result<&mut Self::DCEntropyTable, DecodeErrors> {
         let dc_table = tables
             .dc_huffman
             .get_mut(dc_pos)
-            .ok_or_else(|| {
-                DecodeErrors::Format(format!("No huffman table for DC component: {dc_pos}"))
-            })?
+            .ok_or_else(|| DecodeErrors::Format(format!("No huffman table for DC component: {dc_pos}")))?
             .as_mut()
-            .ok_or_else(|| {
-                DecodeErrors::Format(format!(
-                    "DC Huffman table at index {dc_pos} not initialized"
-                ))
-            })?;
+            .ok_or_else(|| DecodeErrors::Format(format!("DC Huffman table at index {dc_pos} not initialized")))?;
 
         Ok(dc_table)
     }
 
     #[inline(always)]
-    fn get_ac_table(
-        tables: &mut EntropyTables, ac_pos: usize
-    ) -> Result<&mut Self::ACEntropyTable, DecodeErrors> {
+    fn get_ac_table(tables: &mut EntropyTables, ac_pos: usize) -> Result<&mut Self::ACEntropyTable, DecodeErrors> {
         let ac_table = tables
             .ac_huffman
             .get_mut(ac_pos)
-            .ok_or_else(|| {
-                DecodeErrors::Format(format!("No huffman table for AC component: {ac_pos}"))
-            })?
+            .ok_or_else(|| DecodeErrors::Format(format!("No huffman table for AC component: {ac_pos}")))?
             .as_mut()
-            .ok_or_else(|| {
-                DecodeErrors::Format(format!(
-                    "AC Huffman table at index {ac_pos} not initialized"
-                ))
-            })?;
+            .ok_or_else(|| DecodeErrors::Format(format!("AC Huffman table at index {ac_pos} not initialized")))?;
 
         Ok(ac_table)
     }
     #[inline(always)]
     fn get_dc_ac_tables(
-        tables: &mut EntropyTables, dc_pos: usize, ac_pos: usize
+        tables: &mut EntropyTables,
+        dc_pos: usize,
+        ac_pos: usize,
     ) -> Result<(&mut Self::DCEntropyTable, &mut Self::ACEntropyTable), DecodeErrors> {
         let dc_table = tables
             .dc_huffman
             .get_mut(dc_pos)
-            .ok_or_else(|| {
-                DecodeErrors::Format(format!("No huffman table for DC component: {dc_pos}"))
-            })?
+            .ok_or_else(|| DecodeErrors::Format(format!("No huffman table for DC component: {dc_pos}")))?
             .as_mut()
-            .ok_or_else(|| {
-                DecodeErrors::Format(format!(
-                    "DC Huffman table at index {dc_pos} not initialized"
-                ))
-            })?;
+            .ok_or_else(|| DecodeErrors::Format(format!("DC Huffman table at index {dc_pos} not initialized")))?;
 
         let ac_table = tables
             .ac_huffman
             .get_mut(ac_pos)
-            .ok_or_else(|| {
-                DecodeErrors::Format(format!("No huffman table for AC component: {ac_pos}"))
-            })?
+            .ok_or_else(|| DecodeErrors::Format(format!("No huffman table for AC component: {ac_pos}")))?
             .as_mut()
-            .ok_or_else(|| {
-                DecodeErrors::Format(format!(
-                    "AC Huffman table at index {ac_pos} not initialized"
-                ))
-            })?;
+            .ok_or_else(|| DecodeErrors::Format(format!("AC Huffman table at index {ac_pos} not initialized")))?;
 
         Ok((dc_table, ac_table))
     }
@@ -591,9 +573,7 @@ impl BitStream for BitStreamHuffman {
     #[inline(always)]
     fn consumed_past_end(&self) -> bool {
         self.overread_by > 0
-            && (self.exhausted
-                || self.zeros_past_end > usize::from(self.bits_left)
-                || self.stuffed_past_end)
+            && (self.exhausted || self.zeros_past_end > usize::from(self.bits_left) || self.stuffed_past_end)
     }
     #[inline(always)]
     fn consumed_marker_padding(&self) -> bool {
@@ -629,18 +609,18 @@ impl BitStream for BitStreamHuffman {
     #[inline(always)]
     fn save_state(&self) -> HuffmanBitstreamState {
         HuffmanBitstreamState {
-            buffer:         self.buffer,
+            buffer: self.buffer,
             aligned_buffer: self.aligned_buffer,
-            bits_left:      self.bits_left,
-            marker:         self.marker,
-            marker_bits:    self.marker_bits,
+            bits_left: self.bits_left,
+            marker: self.marker,
+            marker_bits: self.marker_bits,
             marker_padding_consumed: self.marker_padding_consumed,
-            overread_by:      self.overread_by,
-            zeros_past_end:   self.zeros_past_end,
-            exhausted:        self.exhausted,
+            overread_by: self.overread_by,
+            zeros_past_end: self.zeros_past_end,
+            exhausted: self.exhausted,
             stuffed_past_end: self.stuffed_past_end,
-            seen_eoi:       self.seen_eoi,
-            eob_run:        self.eob_run
+            seen_eoi: self.seen_eoi,
+            eob_run: self.eob_run,
         }
     }
 
@@ -685,7 +665,7 @@ impl BitStream for BitStreamHuffman {
     #[inline(always)] // to many call sites? ( perf improvement by 4%)
     fn refill<T>(&mut self, reader: &mut ZReader<T>) -> Result<bool, DecodeErrors>
     where
-        T: ZByteReaderTrait
+        T: ZByteReaderTrait,
     {
         /// Macro version of a single byte refill.
         /// Arguments
@@ -745,7 +725,7 @@ impl BitStream for BitStreamHuffman {
                             self.marker = marker;
                             self.marker_bits = Some(self.bits_left);
 
-                            if let Some(Marker::UNKNOWN(_)) = marker{
+                            if let Some(Marker::UNKNOWN(_)) = marker {
                                 return Err(DecodeErrors::Format("Unknown marker in bit stream".to_string()));
                             }
                             if next_byte == 0xD9 {
@@ -843,12 +823,17 @@ impl BitStream for BitStreamHuffman {
     )]
     #[inline(never)]
     fn decode_mcu_block<T>(
-        &mut self, reader: &mut ZReader<T>, dc_table: &mut HuffmanTable,
-        ac_table: &mut HuffmanTable, qt_table: &[i32; DCT_BLOCK], block: &mut [i32; 64],
-        dc_prediction: &mut i32, _last_dc_diff: &mut i32
+        &mut self,
+        reader: &mut ZReader<T>,
+        dc_table: &mut HuffmanTable,
+        ac_table: &mut HuffmanTable,
+        qt_table: &[i32; DCT_BLOCK],
+        block: &mut [i32; 64],
+        dc_prediction: &mut i32,
+        _last_dc_diff: &mut i32,
     ) -> Result<u16, DecodeErrors>
     where
-        T: ZByteReaderTrait
+        T: ZByteReaderTrait,
     {
         // Get fast AC table as a reference before we enter the hot path
         let ac_lookup = ac_table.ac_lookup.as_ref().unwrap();
@@ -856,9 +841,9 @@ impl BitStream for BitStreamHuffman {
         let (mut symbol, mut r, mut fast_ac);
         // Decode AC coefficients
         let mut pos: usize = 1;
-        if  self.bits_left < 1 && self.marker.is_some() {
+        if self.bits_left < 1 && self.marker.is_some() {
             return Err(DecodeErrors::Format(
-                "No more bytes left in stream before marker".to_string()
+                "No more bytes left in stream before marker".to_string(),
             ));
         }
         // decode DC, dc prediction will contain the value
@@ -878,7 +863,7 @@ impl BitStream for BitStreamHuffman {
                 pos += ((fast_ac >> 4) & 15) as usize; // run
                 let t_pos = UN_ZIGZAG[self.ac_position(pos)?] & 63;
 
-                block[t_pos] = i32::from(fast_ac >> 8).wrapping_mul (qt_table[t_pos]); // Value
+                block[t_pos] = i32::from(fast_ac >> 8).wrapping_mul(qt_table[t_pos]); // Value
                 self.drop_bits((fast_ac & 15) as u8);
                 pos += 1;
             } else {
@@ -893,7 +878,7 @@ impl BitStream for BitStreamHuffman {
                     symbol = huff_extend(r, symbol);
                     let t_pos = UN_ZIGZAG[self.ac_position(pos)?] & 63;
 
-                    block[t_pos] = symbol .wrapping_mul( qt_table[t_pos]);
+                    block[t_pos] = symbol.wrapping_mul(qt_table[t_pos]);
 
                     pos += 1;
                 } else if r != 15 {
@@ -912,11 +897,14 @@ impl BitStream for BitStreamHuffman {
     /// This updates DC prediction but we never dequantize and we never do any Zig-Zag translation
     /// either. Still returns the index of the last component read.
     fn discard_mcu_block<T>(
-        &mut self, reader: &mut ZReader<T>, dc_table: &mut HuffmanTable,
-        ac_table: &mut HuffmanTable, _last_dc_diff: &mut i32
+        &mut self,
+        reader: &mut ZReader<T>,
+        dc_table: &mut HuffmanTable,
+        ac_table: &mut HuffmanTable,
+        _last_dc_diff: &mut i32,
     ) -> Result<u16, DecodeErrors>
     where
-        T: ZByteReaderTrait
+        T: ZByteReaderTrait,
     {
         // Get fast AC table as a reference before we enter the hot path
         let ac_lookup = ac_table.ac_lookup.as_ref().unwrap();
@@ -970,22 +958,24 @@ impl BitStream for BitStreamHuffman {
     #[allow(clippy::cast_possible_truncation)]
     #[inline]
     fn decode_prog_dc_first<T>(
-        &mut self, reader: &mut ZReader<T>, dc_table: &mut HuffmanTable, block: &mut i16,
-        dc_prediction: &mut i32, _last_dc_diff: &mut i32
+        &mut self,
+        reader: &mut ZReader<T>,
+        dc_table: &mut HuffmanTable,
+        block: &mut i16,
+        dc_prediction: &mut i32,
+        _last_dc_diff: &mut i32,
     ) -> Result<(), DecodeErrors>
     where
-        T: ZByteReaderTrait
+        T: ZByteReaderTrait,
     {
         self.decode_dc(reader, dc_table, dc_prediction)?;
         *block = (*dc_prediction as i16).wrapping_mul(self.successive_low_mask);
         return Ok(());
     }
     #[inline]
-    fn decode_prog_dc_refine<T>(
-        &mut self, reader: &mut ZReader<T>, block: &mut i16
-    ) -> Result<(), DecodeErrors>
+    fn decode_prog_dc_refine<T>(&mut self, reader: &mut ZReader<T>, block: &mut i16) -> Result<(), DecodeErrors>
     where
-        T: ZByteReaderTrait
+        T: ZByteReaderTrait,
     {
         // refinement scan
         if self.bits_left < 1 {
@@ -994,7 +984,7 @@ impl BitStream for BitStreamHuffman {
             // So let's confirm again that refill worked
             if self.bits_left < 1 {
                 return Err(DecodeErrors::Format(
-                    "Marker found where not expected in refine bit".to_string()
+                    "Marker found where not expected in refine bit".to_string(),
                 ));
             }
         }
@@ -1007,10 +997,13 @@ impl BitStream for BitStreamHuffman {
     }
 
     fn decode_mcu_ac_first<T>(
-        &mut self, reader: &mut ZReader<T>, ac_table: &mut HuffmanTable, block: &mut [i16; 64]
+        &mut self,
+        reader: &mut ZReader<T>,
+        ac_table: &mut HuffmanTable,
+        block: &mut [i16; 64],
     ) -> Result<bool, DecodeErrors>
     where
-        T: ZByteReaderTrait
+        T: ZByteReaderTrait,
     {
         let fast_ac = ac_table.ac_lookup.as_ref().unwrap();
         let bit = self.successive_low_mask;
@@ -1065,10 +1058,13 @@ impl BitStream for BitStreamHuffman {
     }
     #[allow(clippy::too_many_lines, clippy::op_ref)]
     fn decode_mcu_ac_refine<T>(
-        &mut self, reader: &mut ZReader<T>, table: &mut HuffmanTable, block: &mut [i16; 64]
+        &mut self,
+        reader: &mut ZReader<T>,
+        table: &mut HuffmanTable,
+        block: &mut [i16; 64],
     ) -> Result<bool, DecodeErrors>
     where
-        T: ZByteReaderTrait
+        T: ZByteReaderTrait,
     {
         let bit = self.successive_low_mask;
 
@@ -1124,7 +1120,7 @@ impl BitStream for BitStreamHuffman {
                                 self.refill(reader)?;
                                 if self.bits_left < 1 && self.marker.is_some() {
                                     return Err(DecodeErrors::Format(
-                                        "Marker found where not expected in refine bit".to_string()
+                                        "Marker found where not expected in refine bit".to_string(),
                                     ));
                                 }
                             }

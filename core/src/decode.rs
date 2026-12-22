@@ -330,7 +330,11 @@ pub fn open_at(
     let Some(read) = blocks_of(path) else {
         return Ok(None);
     };
-    crate::book::open_at(path, read, place, max_width, max_height).map(Some)
+    // a book opened at its start reads its start first, the rest after it on a thread of its own (an EPUB's)
+    // one opened again inside it reads the items around its place first, when its index is kept (`book::set_index_dir`)
+    let start = if place == 0 { start_of(path) } else { None };
+    let window = if place == 0 { None } else { window_of(path) };
+    crate::book::open_at(path, (read, start, window), place, max_width, max_height).map(Some)
 }
 
 /// The page `spot` names (the `previous` or `next` of a page [`open_at`] or this gave), drawn for the box; `None` for a file whose text
@@ -358,6 +362,23 @@ pub fn page_count(path: &Path) -> Result<Option<usize>, DecodeError> {
 
 /// The reader of the blocks of a book whose text flows, by its kind.
 type ReadBlocks = fn(&Path) -> Result<Vec<crate::book::Block>, DecodeError>;
+
+/// The reader of the start of a book of a format that reads by parts (`crate::epub::start_blocks`): its blocks, and whether they are
+/// all of it.
+pub type ReadStart = fn(&Path) -> Result<(Vec<crate::book::Block>, bool), DecodeError>;
+
+/// The reader of a book's start, for a format that has one.
+fn start_of(path: &Path) -> Option<ReadStart> {
+    crate::epub::is_epub(path).then_some(crate::epub::start_blocks as ReadStart)
+}
+
+/// The reader of some items of a book's spine alone (`crate::epub::window_blocks`): their blocks, as the whole book has them.
+pub type ReadWindow = fn(&Path, std::ops::Range<usize>) -> Result<Vec<crate::book::Block>, DecodeError>;
+
+/// The reader of items of a book's spine, for a format that reads by parts.
+fn window_of(path: &Path) -> Option<ReadWindow> {
+    crate::epub::is_epub(path).then_some(crate::epub::window_blocks as ReadWindow)
+}
 fn blocks_of(path: &Path) -> Option<ReadBlocks> {
     if crate::fb2::is_fb2(path) {
         Some(crate::fb2::blocks)
@@ -597,6 +618,89 @@ pub(crate) fn picture_size(bytes: &[u8], max_pixels: u64) -> Result<(u32, u32), 
     Ok(if turned { (h, w) } else { (w, h) })
 }
 
+/// zune-jpeg's decoder of a JPEG in memory.
+type JpegOf<'b> = zune_jpeg::JpegDecoder<zune_jpeg::zune_core::bytestream::ZCursor<&'b [u8]>>;
+
+/// The JPEG in `bytes`, when it is one that zune-jpeg's reduced IDCT decodes smaller (sequential, not progressive: a progressive one
+/// keeps every coefficient of the whole picture; of luma, YCbCr or RGB), and its size as coded (before it is turned).
+fn reducible_jpeg(bytes: &[u8]) -> Option<(JpegOf<'_>, u32, u32)> {
+    use zune_jpeg::zune_core::bytestream::ZCursor;
+    use zune_jpeg::zune_core::colorspace::ColorSpace;
+    use zune_jpeg::zune_core::options::DecoderOptions;
+    if !bytes.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    let options = DecoderOptions::default()
+        .set_max_width(usize::from(u16::MAX))
+        .set_max_height(usize::from(u16::MAX));
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    decoder.decode_headers().ok()?;
+    let info = decoder.info()?;
+    if !info.sof.is_sequential_dct() {
+        return None;
+    }
+    let out = match decoder.input_colorspace()? {
+        ColorSpace::YCbCr | ColorSpace::RGB => ColorSpace::RGB,
+        ColorSpace::Luma => ColorSpace::Luma,
+        _ => return None,
+    };
+    decoder.set_options(
+        DecoderOptions::default()
+            .set_max_width(usize::from(u16::MAX))
+            .set_max_height(usize::from(u16::MAX))
+            .jpeg_set_out_colorspace(out),
+    );
+    Some((decoder, u32::from(info.width), u32::from(info.height)))
+}
+
+/// Whether the picture in `bytes` is a JPEG that `reduced_jpeg` decodes smaller.
+pub(crate) fn is_reducible_jpeg(bytes: &[u8]) -> bool {
+    reducible_jpeg(bytes).is_some()
+}
+
+/// The JPEG in `bytes` decoded at 1/8, 1/4 or 1/2 of its size, the smallest that still covers `target` (its size once turned as its
+/// EXIF says), turned and in sRGB as `decode_bytes` gives it; `None` when it is not such a JPEG (`reducible_jpeg`), no reduced size
+/// covers `target`, or its data are spoilt. A picture of 100 million pixels so takes a quarter of them or less in memory.
+pub(crate) fn reduced_jpeg(bytes: &[u8], max_pixels: u64, target: (u32, u32)) -> Option<RgbaImage> {
+    use zune_jpeg::zune_core::options::JpegScale;
+    let (mut decoder, w, h) = reducible_jpeg(bytes)?;
+    if u64::from(w) * u64::from(h) > max_pixels.min(MAX_PIXELS) {
+        return None;
+    }
+    let orientation = ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_decoder()
+        .ok()?
+        .orientation()
+        .ok()?;
+    use image::metadata::Orientation::{Rotate90, Rotate90FlipH, Rotate270, Rotate270FlipH};
+    let turned = matches!(orientation, Rotate90 | Rotate90FlipH | Rotate270 | Rotate270FlipH);
+    let (tw, th) = if turned { (target.1, target.0) } else { target };
+    let scale = [JpegScale::Eighth, JpegScale::Quarter, JpegScale::Half]
+        .into_iter()
+        .find(|&scale| {
+            decoder
+                .scaled_dimensions(scale)
+                .is_some_and(|(sw, sh)| sw as u64 >= u64::from(tw) && sh as u64 >= u64::from(th))
+        })?;
+    let (sw, sh) = decoder.scaled_dimensions(scale)?;
+    let mut out = vec![0u8; decoder.scaled_output_buffer_size(scale)?];
+    decoder.decode_scaled_into(scale, &mut out).ok()?;
+    let (sw, sh) = (u32::try_from(sw).ok()?, u32::try_from(sh).ok()?);
+    let mut picture = if out.len() == sw as usize * sh as usize {
+        DynamicImage::ImageLuma8(image::GrayImage::from_raw(sw, sh, out)?)
+    } else {
+        DynamicImage::ImageRgb8(image::RgbImage::from_raw(sw, sh, out)?)
+    };
+    picture.apply_orientation(orientation);
+    let mut rgba = picture.into_rgba8();
+    if let Some(profile) = decoder.icc_profile() {
+        crate::icc::to_srgb(&mut rgba, &profile);
+    }
+    Some(rgba)
+}
+
 /// The same for a picture that is a part of another file (the preview of a RAW photograph), which says in its own EXIF
 /// how it is turned, if it does; when it does not, `fallback` is the EXIF orientation (1 to 8) of the file it is in.
 pub(crate) fn decode_bytes_oriented(bytes: &[u8], max_pixels: u64, fallback: u16) -> Result<RgbaImage, DecodeError> {
@@ -678,7 +782,7 @@ pub(crate) fn halve(img: &RgbaImage) -> RgbaImage {
         let threads = if w * h < PARALLEL_FROM {
             1
         } else {
-            std::thread::available_parallelism().map_or(1, |n| n.get()).min(8)
+            crate::guard::threads(h)
         };
         let rows_per_thread = h.div_ceil(threads);
         std::thread::scope(|scope| {

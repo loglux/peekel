@@ -20,17 +20,51 @@ flate2 = "1.1"
 peekel-djvu = { path = "../djvu" }
 moxcms = "0.8.1"
 hayro = "0.10.0"
+# already in the tree (the vendored hayro-syntax takes it, vendor/README.md): a large JPEG of a book decoded at 1/2, 1/4 or 1/8 of its
+# size by zune-jpeg's reduced IDCT, not decoded whole and shrunk (`decode::reduced_jpeg`)
+zune-jpeg = { path = "../vendor/zune-jpeg", version = "0.5.16-rc4", default-features = false, features = ["std", "x86", "neon"] }
 # the curve over the edges of what a PDF draws (vendor/vello_common, coverage.rs); the version hayro's vello_cpu takes
 vello_common = "0.4.0"
-# already in the tree (hayro uses it): the names, weight and letters of a font file
-skrifa = "0.46.2"
+# already in the tree (hayro and usvg use it): the names, weight and letters of a font file
+skrifa = "0.50.0"
 roxmltree = "0.21.2"
+# addresses and e-mails in a book's text found (MIT or Apache 2.0; memchr only, here already): the islands of a line's text, broken
+# by their own rules (`inline::islands`)
+linkify = "0.12.0"
 # already in the tree (usvg uses it): a book's style sheets parsed and their selectors matched (Apache-2.0 OR MIT)
 simplecss = "0.2.2"
+# already in the tree (usvg uses it): a colour of a book's style sheets, by any of CSS's names, `#hex`, `rgb()`, `hsl()` (MIT OR Apache-2.0)
+svgtypes = "0.16.2"
 # already in the tree (usvg uses it): the pictures of an FB2 book are base64
 base64 = "0.23.1"
-resvg = { version = "0.49.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+# WOFF and WOFF2 fonts of a book unpacked (MIT); the zlib and Brotli of its tables by flate2 and brotli-decompressor, here already
+wuff = { version = "0.2.10", default-features = false }
+# already in the tree (hayro and jxl-oxide use it): a WOFF2 font of a book unpacked, with a limit (BSD-3-Clause OR MIT)
+brotli-decompressor = "5.0.3"
+resvg = { version = "0.51.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
 html5ever = "0.40"
+# Emoji_Presentation of a character (UTS #51, emoji-data.txt of Unicode 17.0, the version of unicode-script's tables; 0.1.5 is 18.0):
+# a sign drawn as text is not taken from a colour emoji face when an outline face has it (`letters`). MIT OR Apache-2.0, Unicode-3.0
+unicode-properties = { version = "0.1.4", default-features = false, features = ["emoji"] }
+# already in the tree (usvg shapes text with it): a book's own face measured as it is drawn, its kerning and ligatures counted
+harfrust = "0.16"
+# the inline formatting context (docs/internal/layout.md, step 4): shaping, Unicode line breaking and bidi (Apache-2.0 OR MIT); no
+# system fonts of its own (the core gives it its faces: `inline::fonts`), no `complex-scripts` dictionaries (+3.1 MB, not yet)
+parley = { version = "=0.14.0", default-features = false, features = ["std"] }
+# the segmenter parley breaks lines with (the same crate and version, already in the tree; `unstable` for the rules of Unicode 17
+# that parley is given: vendor/parley_engine): asked where a formula, an atomic inline, may stand at a line's end as CSS says
+# (`inline::lines::atomic_joiners`), and Unicode's own test of line breaking checked against it
+icu_segmenter = { version = "=2.4.0", default-features = false, features = ["compiled_data", "unstable"] }
+# where a word may be broken at a line's end, by TeX's patterns in the word's language (typst; MIT OR Apache-2.0, the patterns under
+# permissive licences, its NOTICE): the languages of the readers the reader is for, each a few KiB (German 201, the most), not all 48
+# (1.1 MiB): the author, 14 December 2026, docs/internal/layout.md step 4
+hypher = { version = "0.1.8", default-features = false, features = ["alloc", "english", "german", "russian", "ukrainian", "belarusian", "bulgarian", "french", "spanish", "italian", "portuguese", "polish", "czech", "dutch"] }
+# our own MathML (math/ARCHITECTURE.md): the formulas of EPUB and HTML read within limits; no dependency of its own
+peekel-math = { path = "../math" }
+
+[dev-dependencies]
+# Unicode's own test of the bidirectional algorithm checked against parley's analyzer (its engine, already in the tree, the core's copy)
+parley_engine = "=0.14.0"
 
 [features]
 # NEON by hand on 32-bit ARM in the vendored hayro (vendor/README.md): needs RUSTC_BOOTSTRAP=1 for Rust's unstable NEON intrinsics;

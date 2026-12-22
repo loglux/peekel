@@ -8,8 +8,7 @@
 
 // Re-export macros under nicer names
 pub use crate::{
-    __debug as debug, __error as error, __info as info, __log_enabled as log_enabled,
-    __trace as trace, __warn as warn
+    __debug as debug, __error as error, __info as info, __log_enabled as log_enabled, __trace as trace, __warn as warn,
 };
 
 #[repr(usize)]
@@ -19,7 +18,7 @@ pub enum Level {
     Warn,
     Info,
     Debug,
-    Trace
+    Trace,
 }
 
 //

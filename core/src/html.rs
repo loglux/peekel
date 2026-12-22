@@ -425,7 +425,7 @@ pub fn blocks(path: &Path) -> Result<Vec<Block>, DecodeError> {
                 italic: true,
                 ..book::Span::default()
             }],
-            style: book::Style::verse(0.0),
+            style: book::Style::verse(),
         });
     }
     Ok(blocks)
@@ -562,7 +562,7 @@ mod tests {
         let pictures: Vec<bool> = blocks
             .iter()
             .filter_map(|b| match b {
-                Block::Picture(p) => Some(p.is_some()),
+                Block::Picture(p, _) => Some(p.is_some()),
                 _ => None,
             })
             .collect();
@@ -614,7 +614,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"))
             .iter()
             .filter_map(|b| match b {
-                Block::Picture(p) => Some(p.is_some()),
+                Block::Picture(p, _) => Some(p.is_some()),
                 _ => None,
             })
             .collect();
@@ -653,8 +653,9 @@ mod tests {
             let _ = std::fs::remove_dir_all(path.parent().map(Path::to_path_buf).unwrap_or_default());
         }
         assert!(meta_charset(b"<meta charset=koi8-r>").is_some_and(|c| c == "koi8-r"));
+        assert!(page_text(b"<meta charset=koi8-r>\xF0\xD2\xC9\xD7\xC5\xD4").is_ok_and(|t| t.ends_with("Привет")));
         assert!(
-            page_text(b"<meta charset=koi8-r>").is_err(),
+            page_text(b"<meta charset=x-mac-cyrillic>").is_err(),
             "an encoding not read is said"
         );
     }
